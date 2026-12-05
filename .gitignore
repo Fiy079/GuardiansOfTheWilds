@@ -1,0 +1,6 @@
+config.txt
+ai_log.txt
+data/
+out/
+*.class
+.vscode/
