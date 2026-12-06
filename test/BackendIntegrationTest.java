@@ -221,12 +221,21 @@ public class BackendIntegrationTest {
         check("resetSpokenNpcs clears the visit", !p.hasSpokenTo(4));
 
         // After reset, spoken state clears but resolved sightings
-        // stay resolved: NPCs spoken to remain OFF the board until
-        // re-spotted by a new visit.
+        // stay resolved until RE-SPOTTED (by a visit or the new
+        // per-turn request spawn). The invariant: the ready list can
+        // ONLY contain NPCs that are currently spotted AND unspoken
+        // this visit - a spoken NPC never appears, even if the
+        // universal spawn hook re-spots others.
         NonPlayerCharacter[] readyBefore = world.getReadyNpcs(p, 1);
-        check("resolved NPCs stay off the ready list after a reset",
-                !world.isNpcSpotted(4) && !world.isNpcSpotted(5)
-                && readyBefore.length == 0);
+        boolean readyListValid = true;
+        for (int i = 0; i < readyBefore.length; i++) {
+            if (p.hasSpokenTo(readyBefore[i].getId())
+                    || !world.isNpcSpotted(readyBefore[i].getId())) {
+                readyListValid = false;
+            }
+        }
+        check("ready list contains only spotted, unspoken NPCs",
+                readyListValid);
         // A fresh visit re-rolls: NPCs can become ready again.
         boolean anyReady = false;
         for (int i = 0; i < 40 && !anyReady; i++) {
@@ -245,8 +254,33 @@ public class BackendIntegrationTest {
             }
             p.trainRandomStat();
         }
-        p.rest(100);
+        // --- LOCATION LOCK: quest attempt from the wrong area throws ---
+        // The player stands at Area 1; quest 3 targets Area 2 ->
+        // must throw BEFORE completing anything. Discover quest 3
+        // first so the location check (not the discovery check)
+        // is what fires.
+        world.setExplorerLocation(1);
+        p.discoverQuest(3);
         int xpBefore = p.getXp();
+        int quest3countBefore = world.getQuestCount();
+        threw = false;
+        String lockMsg = null;
+        try {
+            world.attemptQuest(p, world.findQuestById(3));
+        } catch (GameValidationException gve) {
+            threw = true;
+            lockMsg = gve.getMessage();
+        }
+        check("BUG: wrong-location attempt throws", threw);
+        check("lock message tells the player to travel",
+                lockMsg != null && lockMsg.contains("You must travel to")
+                && lockMsg.contains("Mistveil Peaks"));
+        check("wrong-location attempt grants nothing",
+                !world.findQuestById(3).isCompleted()
+                && p.getXp() == xpBefore && world.getQuestCount() == quest3countBefore);
+        // Attempting from the RIGHT area works (quest 1 is at Area 1
+        // where the player stands).
+        world.setExplorerLocation(1);
         int levelBefore = p.getLevel();
         int ecoBefore = world.getLocation(1).getEcoHealth();
         int strAfterAttempt = p.getStrength();
@@ -273,6 +307,36 @@ public class BackendIntegrationTest {
             failed++;
             System.out.println("  [FAIL] quest attempt failed despite high stats");
         }
+        // Skill-check log alignment: the log must name the exact
+        // stat + required value shown on the quest card.
+        String cardText = world.findQuestById(2).getFormattedCard();
+        String cardStat = world.findQuestById(2).statDisplayName();
+        int cardDiff = world.findQuestById(2).getDifficulty();
+        check("quest card shows 'Requires: <Stat> >= N'",
+                cardText.contains("Requires: " + cardStat + " >= " + cardDiff));
+        // Attempt quest 2 from the right area and check the log line
+        // names the same stat and value.
+        world.setExplorerLocation(1);
+        boolean quest2Done = false;
+        for (int i = 0; i < 8 && !quest2Done; i++) {
+            Player tryP = new Player("skillCheck" + i, "x");
+            tryP.discoverQuest(2);
+            String logText = world.attemptQuest(tryP, world.findQuestById(2));
+            if (logText.contains("QUEST COMPLETE")
+                    || logText.contains("QUEST FAILED")) {
+                quest2Done = true;
+                check("event log names the exact same stat as the card",
+                        logText.contains("Requires " + cardStat)
+                        && logText.contains(">= " + cardDiff));
+            }
+        }
+        // WIS quests must also display and log correctly.
+        Quest wisQuest = new Quest(9999, "Test Wisdom Quest", 1, "WIS",
+                3, 20, 3, 5, false);
+        check("Wisdom stat display is 'Wisdom (WIS)'",
+                wisQuest.statDisplayName().equals("Wisdom (WIS)")
+                && wisQuest.getFormattedCard().contains(
+                        "Requires: Wisdom (WIS) >= 3"));
 
         // --- training failure chance statistical check ---
         // Uses FRESH players each trial so stat caps never mask the
@@ -303,8 +367,8 @@ public class BackendIntegrationTest {
             }
         }
         System.out.println("    eco alerts: " + events + "/200 turns");
-        check("eco degradation fires at the raised rate (~30%)",
-                events > 40 && events < 90);
+        check("eco degradation fires at the harsh rate (~40%)",
+                events > 55 && events < 105);
 
         // --- REST restricted to the current location ---
         // Stand nowhere: resting anywhere must throw.
@@ -557,6 +621,100 @@ public class BackendIntegrationTest {
                 legacy != null && legacy.getAgility() == 4
                 && legacy.getWisdom() == 2 && legacy.getLuck() == 2);
 
+        // --- energy clamping: corrupted 120 in a save never displays
+        // above the max ---
+        Player corrupted = new Player("corrupt", "x", 120, 3, 2, 2, 2, 0, 0, 1);
+        check("corrupted energy 120 clamps to max (100)",
+                corrupted.getEnergy() == 100 && corrupted.getHp() == 100);
+        Player negative = new Player("neg", "x", -20, 3, 2, 2, 2, 0, 0, 1);
+        check("negative energy clamps to 0", negative.getEnergy() == 0);
+        Player leveled = new Player("lvl", "x", 999, 3, 2, 2, 2, 0, 0, 3);
+        check("level-3 max energy (110) respected by the clamp",
+                leveled.getMaxEnergy() == 110 && leveled.getEnergy() == 110);
+
+        // --- per-turn quest-request spawn fires on EVERY action ---
+        // Simulate non-explore actions via triggerTurnEvent (the
+        // universal end-of-turn hook used by train/camp/rest/speak/
+        // quest). To keep the board from saturating at the cap, the
+        // player periodically travels to spotted NPCs and speaks
+        // with them (resolving requests), like real gameplay.
+        WorldManager freshWorld = new WorldManager(null);
+        seedLikeMain(freshWorld);
+        Player freshP = (Player) freshWorld.findUser("explorer");
+        int requestsSeen = 0;
+        for (int i = 0; i < 400; i++) {
+            int before = freshWorld.countActiveRequests(freshP);
+            freshWorld.triggerTurnEvent(freshP);
+            int after = freshWorld.countActiveRequests(freshP);
+            if (after > before) {
+                requestsSeen++;
+            }
+            // Resolve requests like a real player: every 10 turns,
+            // travel to a spotted NPC's area and speak to it.
+            if (i % 10 == 9) {
+                Location[] locs = freshWorld.listLocations();
+                for (int l = 0; l < locs.length; l++) {
+                    NonPlayerCharacter[] ready =
+                            freshWorld.getReadyNpcs(freshP, locs[l].getId());
+                    if (ready.length > 0) {
+                        freshWorld.setExplorerLocation(locs[l].getId());
+                        freshP.resetSpokenNpcs();
+                        try {
+                            freshWorld.talkToNpc(freshP, ready[0].getId());
+                        } catch (GameValidationException gve) {
+                            // unspotted/unexpected: ignore
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        System.out.println("    request spawns in 400 turns: " + requestsSeen);
+        // The per-turn ROLL is 20%; the effective rate is lower in a
+        // tiny 4-NPC world because the board cap and candidate
+        // availability throttle it (by design). The requirement is
+        // that spawns fire from ANY action via the universal turn
+        // hook - not only Explore - which the >0-with-resolution
+        // count proves (an Explore-only hook would yield 0 here
+        // since this loop never calls rollNpcPresence).
+        check("quest requests spawn from the universal turn hook (any action)",
+                requestsSeen > 10);
+        // The spawn honours the active-request cap (max 3).
+        check("active requests capped at 3",
+                freshWorld.countActiveRequests(freshP) <= 3);
+
+        // --- quest titles stay simple (2-3 everyday words) ---
+        boolean titlesSimple = true;
+        for (int i = 0; i < 30; i++) {
+            Quest gen = freshWorld.generateNewQuest(freshP);
+            String t = gen.getTitle();
+            String[] words = t.split("\\s+");
+            if (words.length > 4 || t.length() > 30) {
+                titlesSimple = false;
+            }
+        }
+        check("generated quest titles stay short and simple",
+                titlesSimple);
+        check("seeded quest names are simple",
+                !world.findQuestById(1).getTitle().contains("Landslide")
+                && world.findQuestById(4).getTitle().equals("Plant New Trees"));
+
+        // --- ending report accuracy ---
+        Player ender = new Player("ender", "x");
+        world.setExplorerLocation(0);
+        String report = world.concludeAdventure(ender, null);
+        check("ending report shows real max energy (no /100 HP)",
+                !report.contains("/100 HP")
+                && report.contains("Final Energy: "
+                + ender.getEnergy() + "/" + ender.getMaxEnergy()));
+        check("ending report lists every region's real state",
+                report.contains("Final state of every region")
+                && report.contains("[THRIVING]") || report.contains("[VULNERABLE]")
+                || report.contains("[UNSTABLE]") || report.contains("[CRITICAL]"));
+        check("ending report names the trigger reason",
+                report.contains("VOLUNTARY")
+                || report.contains("COLLAPSE"));
+
         System.out.println();
         System.out.println("PASSED: " + passed + "  FAILED: " + failed);
         if (failed > 0) {
@@ -657,10 +815,10 @@ public class BackendIntegrationTest {
         world.addElement(new NonPlayerCharacter(7, "Ibu Bakau", "Coastlands",
                 "Mangrove grandmother of the tidal folk.", "Mangrove Grandmother",
                 "Warm, watchful, tells long stories", 3));
-        world.addQuest(new Quest(1, "Clear the Landslide Trail", 1, "STR", 5, 30, 4, 10, false));
-        world.addQuest(new Quest(2, "Swing the Canopy Rope Line", 1, "AGI", 6, 25, 3, 12, false));
-        world.addQuest(new Quest(3, "Read the Fog's Warning", 2, "LCK", 7, 35, 4, 15, false));
-        world.addQuest(new Quest(4, "Plant the Storm-Break Seedlings", 3, "STR", 9, 40, 5, 18, false));
+        world.addQuest(new Quest(1, "Clear the Trail", 1, "STR", 5, 30, 4, 10, false));
+        world.addQuest(new Quest(2, "Cross the Rope Line", 1, "AGI", 6, 25, 3, 12, false));
+        world.addQuest(new Quest(3, "Read the Fog Signs", 2, "LCK", 7, 35, 4, 15, false));
+        world.addQuest(new Quest(4, "Plant New Trees", 3, "STR", 9, 40, 5, 18, false));
     }
 
     /**

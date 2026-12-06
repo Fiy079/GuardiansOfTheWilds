@@ -108,7 +108,7 @@ public class GameUI {
     private JLabel turnsLabel;
     private JTable questTable;
     private DefaultTableModel questModel;
-    private JTextArea eventLog;
+    private javax.swing.JTextPane eventLog;
     private JTable ecoTable;
     private DefaultTableModel ecoModel;
 
@@ -220,20 +220,25 @@ public class GameUI {
         if (text == null || text.isEmpty()) {
             return;
         }
-        eventLog.append(text.trim() + "\n\n");
+        appendStyled(text.trim() + "\n\n",
+                new javax.swing.text.SimpleAttributeSet());
         eventLog.setCaretPosition(eventLog.getDocument().getLength());
     }
 
     /**
      * Runs a game action on a worker thread and posts the result to
-     * the event log on the EDT. Validation problems surface as
-     * friendly dialogs instead of crashes.
+     * the event log on the EDT as a clearly separated, bulleted TURN
+     * BLOCK. Validation problems surface as friendly dialogs instead
+     * of crashes.
      *
-     * @param action the backend call producing log text
-     * @param onDone optional callback run on the EDT with the
-     *               result text (may be null)
+     * @param actionName short label for the turn header (e.g.
+     *                   "TRAIN", "CAMP", "ATTEMPT QUEST")
+     * @param action     the backend call producing log text
+     * @param onDone     optional callback run on the EDT with the
+     *                   result text (may be null)
      */
-    private void runAction(final GameAction action, final ResultHandler onDone) {
+    private void runAction(final String actionName, final GameAction action,
+            final ResultHandler onDone) {
         setBusy(true);
         new SwingWorker<String, Void>() {
             @Override
@@ -265,7 +270,7 @@ public class GameUI {
                 try {
                     String result = get();
                     if (result != null) {
-                        log(result);
+                        logTurnBlock(actionName, result);
                         if (onDone != null) {
                             onDone.handle(result);
                         }
@@ -275,9 +280,11 @@ public class GameUI {
                         if (player != null && player.isDefeated()
                                 && !endingShown) {
                             endingShown = true;
-                            log("ENERGY 0! You collapse from exhaustion - "
+                            logTurnBlock("COLLAPSE",
+                                    "ENERGY 0! You collapse from exhaustion - "
                                     + "the expedition is over.");
-                            guarded(() -> world.concludeAdventure(player,
+                            guarded("CONCLUDE",
+                                    () -> world.concludeAdventure(player,
                                     fileManager), endingResult ->
                                     showEndingDialog(endingResult));
                         }
@@ -345,16 +352,120 @@ public class GameUI {
     private JPanel deckPanel;
 
     /**
-     * Runs the action only when not already busy.
+     * Runs the action only when not already busy, logging its result
+     * as a labelled turn block.
      *
-     * @param action the action
-     * @param onDone the result handler
+     * @param actionName short label for the turn header
+     * @param action     the action
+     * @param onDone     the result handler
      */
-    private void guarded(GameAction action, ResultHandler onDone) {
+    private void guarded(String actionName, GameAction action, ResultHandler onDone) {
         if (busy) {
             return;
         }
-        runAction(action, onDone);
+        runAction(actionName, action, onDone);
+    }
+
+    /**
+     * Logs one action's result as a clearly separated TURN BLOCK:
+     * a divider header with the turn number and action name
+     * ( ================= [ TURN 5: TRAIN ] ================= ),
+     * then each outcome line bulleted
+     * ( \u2022 Action Result / \u2022 World Event / \u2022 New Quest Alert ).
+     * The newest block's header is tinted via a styled document so
+     * the player immediately sees the turn they just played, and the
+     * log auto-scrolls to the top of that block.
+     *
+     * @param actionName short label (e.g. "TRAIN")
+     * @param result     the raw multi-line action result
+     */
+    private void logTurnBlock(String actionName, String result) {
+        if (result == null || result.isEmpty() || eventLog == null) {
+            return;
+        }
+        int turn = player == null ? 0 : player.getTurnCount();
+        // Remember the log length BEFORE appending so we can scroll
+        // the newest block to the top of the view.
+        int blockStart = eventLog.getDocument().getLength();
+        appendTurnHeader("= [ TURN " + turn + ": " + actionName + " ] =");
+        // Split the raw result into lines; convert each outcome into
+        // a clean bulleted line.
+        String[] lines = result.split("\n");
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i].trim();
+            if (line.isEmpty()) {
+                continue;
+            }
+            appendTurnLine("* " + stripBullets(line));
+        }
+        try {
+            // Auto-scroll so the top of the newest turn block is the
+            // first thing the player sees.
+            eventLog.setCaretPosition(Math.min(blockStart,
+                    eventLog.getDocument().getLength()));
+        } catch (IllegalArgumentException iae) {
+            eventLog.setCaretPosition(0);
+        }
+    }
+
+    /**
+     * Appends a turn header line, tinted bold so the newest turn
+     * stands out from older blocks.
+     *
+     * @param header the header text
+     */
+    private void appendTurnHeader(String header) {
+        javax.swing.text.MutableAttributeSet attrs =
+                new javax.swing.text.SimpleAttributeSet();
+        javax.swing.text.StyleConstants.setBold(attrs, true);
+        javax.swing.text.StyleConstants.setForeground(attrs,
+                new Color(34, 84, 54));
+        appendStyled("\n" + header + "\n", attrs);
+    }
+
+    /**
+     * Appends a bulleted outcome line in normal style.
+     *
+     * @param line the line text
+     */
+    private void appendTurnLine(String line) {
+        appendStyled(line + "\n",
+                new javax.swing.text.SimpleAttributeSet());
+    }
+
+    /**
+     * Appends styled text to the event log.
+     *
+     * @param text  the text
+     * @param attrs the style attributes
+     */
+    private void appendStyled(String text, javax.swing.text.AttributeSet attrs) {
+        try {
+            eventLog.getDocument().insertString(
+                    eventLog.getDocument().getLength(), text, attrs);
+        } catch (javax.swing.text.BadLocationException ble) {
+            // Never let logging break the game.
+        }
+    }
+
+    /**
+     * Strips any existing bullet/section prefixes from a raw result
+     * line so the turn block never double-bullets.
+     *
+     * @param line the raw line
+     * @return the cleaned line
+     */
+    private String stripBullets(String line) {
+        String t = line;
+        while (t.startsWith("\u2022") || t.startsWith("*")
+                || t.startsWith("  ")) {
+            if (t.startsWith("\u2022") || t.startsWith("*")) {
+                t = t.substring(1).trim();
+            } else {
+                t = t.substring(2);
+            }
+        }
+        return t;
     }
 
     /**
@@ -616,7 +727,14 @@ public class GameUI {
         gc.anchor = GridBagConstraints.WEST;
         gc.insets = new Insets(4, 4, 4, 4);
         form.add(new JLabel(label), gc);
+        // Field column: weightx + HORIZONTAL fill so inputs stretch
+        // to the full available width instead of squishing.
+        gc = new GridBagConstraints();
         gc.gridx = 1;
+        gc.gridy = row;
+        gc.weightx = 1.0;
+        gc.fill = GridBagConstraints.HORIZONTAL;
+        gc.insets = new Insets(4, 4, 4, 4);
         form.add(field, gc);
     }
 
@@ -723,7 +841,7 @@ public class GameUI {
         if (!introLogged) {
             introLogged = true;
             if (p.getTurnCount() == 0) {
-                guarded(() -> world.getIntroStory(p), result -> {
+                guarded("INTRO STORY", () -> world.getIntroStory(p), result -> {
                     log(result);
                     showNarrationDialog("Your Story Begins", result);
                 });
@@ -898,7 +1016,7 @@ public class GameUI {
                 BorderFactory.createTitledBorder("Known Quests"),
                 BorderFactory.createEmptyBorder(4, 8, 4, 8)));
         questModel = new DefaultTableModel(
-                new Object[] { "#", "Title", "Tests", "Diff", "Status" }, 0) {
+                new Object[] { "#", "Title", "Location", "Requires", "Status" }, 0) {
             @Override
             public boolean isCellEditable(int r, int c) {
                 return false;
@@ -913,12 +1031,12 @@ public class GameUI {
         left.add(questCard);
 
         // Right: NPC radar (Quest Requests / Local Sightings) + event log.
-        eventLog = new JTextArea();
+        // A JTextPane so turn headers can be bolded/tinted.
+        eventLog = new javax.swing.JTextPane();
         eventLog.setEditable(false);
-        eventLog.setLineWrap(true);
-        eventLog.setWrapStyleWord(true);
         eventLog.setFont(new Font("Monospaced", Font.PLAIN, 12));
         eventLog.setBorder(BorderFactory.createEmptyBorder(6, 8, 6, 8));
+        eventLog.setBackground(new Color(252, 251, 247));
         JScrollPane logScroll = new JScrollPane(eventLog);
         logScroll.setBorder(BorderFactory.createTitledBorder("Narration & Event Log"));
 
@@ -1311,14 +1429,24 @@ public class GameUI {
 
         questModel.setRowCount(0);
         Quest[] quests = world.listQuests();
+        Location currentArea = here;
         for (int i = 0; i < quests.length; i++) {
             Quest q = quests[i];
             if (!player.hasDiscovered(q.getQuestId())) {
                 continue; // locked quests are never shown
             }
-            String status = q.isCompleted() ? "DONE" : "READY";
+            Location target = world.getLocation(q.getLocationId());
+            // Location-lock status: attemptable only when standing
+            // in the quest's target area.
+            boolean atTarget = currentArea != null && target != null
+                    && currentArea.getName().trim().equalsIgnoreCase(
+                            target.getName().trim());
+            String status = q.isCompleted() ? "DONE"
+                    : (atTarget ? "READY HERE" : "TRAVEL TO "
+                            + (target == null ? "?" : target.getName()));
             questModel.addRow(new Object[] { q.getQuestId(), q.getTitle(),
-                    q.statDisplayName(), q.getDifficulty(), status });
+                    world.getLocationName(q.getLocationId()),
+                    q.statDisplayName() + " >= " + q.getDifficulty(), status });
         }
 
         // SPEAK card: only while unspoken, spotted NPCs remain at
@@ -1542,7 +1670,7 @@ public class GameUI {
                         : "SIGHTING! You spot " + npcNameList(spotted)
                         + (spotted.length == 1 ? " here" : " here") + ".\n";
                 // One combined log entry: arrival + sightings + turn.
-                guarded(() -> "You travel to " + loc.getName() + ".\n"
+                guarded("EXPLORE", () -> "You travel to " + loc.getName() + ".\n"
                         + loc.getFormattedCard() + "\n"
                         + sighting
                         + world.triggerTurnEvent(player), result -> {
@@ -1557,7 +1685,7 @@ public class GameUI {
      * Train a random stat (with 20% failure chance in backend).
      */
     private void doTrain() {
-        guarded(() -> world.trainStat(player), result -> {
+        guarded("TRAIN", () -> world.trainStat(player), result -> {
             refreshExplorerUi();
             showNarrationDialog("Training", result);
         });
@@ -1601,7 +1729,7 @@ public class GameUI {
         for (int i = 0; i < ready.length; i++) {
             if (names[i].equals(pick)) {
                 final NonPlayerCharacter npc = ready[i];
-                guarded(() -> world.talkToNpc(player, npc.getId()), result -> {
+                guarded("SPEAK", () -> world.talkToNpc(player, npc.getId()), result -> {
                     refreshExplorerUi();
                     // One log entry happens centrally in runAction;
                     // the popup shows the same text in a bounded
@@ -1616,41 +1744,95 @@ public class GameUI {
     /**
      * Attempt a discovered quest.
      */
+    /**
+     * Attempt a discovered quest. Quests are LOCATION-LOCKED: only
+     * quests whose target area matches the player's current area
+     * are offered; quests elsewhere are listed with a clear
+     * "Travel to X" hint so the player knows where to go. The
+     * backend re-validates the lock and throws
+     * GameValidationException on any mismatch.
+     */
     private void doAttemptQuest() {
         Quest[] quests = world.listQuests();
-        // Collect discovered, open quests.
-        int open = 0;
+        // Collect discovered, open quests split by location match.
+        int here = 0;
+        int elsewhere = 0;
+        Location current = currentLocationId > 0
+                ? world.getLocation(currentLocationId) : null;
         for (int i = 0; i < quests.length; i++) {
-            if (!quests[i].isCompleted() && player.hasDiscovered(quests[i].getQuestId())) {
-                open++;
+            Quest q = quests[i];
+            if (q.isCompleted() || !player.hasDiscovered(q.getQuestId())) {
+                continue;
+            }
+            Location target = world.getLocation(q.getLocationId());
+            boolean atTarget = current != null && target != null
+                    && current.getName().trim().equalsIgnoreCase(
+                            target.getName().trim());
+            if (atTarget) {
+                here++;
+            } else {
+                elsewhere++;
             }
         }
-        if (open == 0) {
+        if (here + elsewhere == 0) {
             JOptionPane.showMessageDialog(frame,
                     "You know no quests yet.\nTravel and talk to the NPC spirits - "
                             + "they will tell you what the land needs.",
                     "Attempt Quest", JOptionPane.WARNING_MESSAGE);
             return;
         }
-        String[] names = new String[open];
+        // Attemptable list (current area only), each labelled with
+        // its location and exact skill requirement.
+        String[] names = new String[here];
         int filled = 0;
         for (int i = 0; i < quests.length; i++) {
             Quest q = quests[i];
-            if (!q.isCompleted() && player.hasDiscovered(q.getQuestId())) {
+            if (q.isCompleted() || !player.hasDiscovered(q.getQuestId())) {
+                continue;
+            }
+            Location target = world.getLocation(q.getLocationId());
+            boolean atTarget = current != null && target != null
+                    && current.getName().trim().equalsIgnoreCase(
+                            target.getName().trim());
+            if (atTarget) {
                 names[filled] = "#" + q.getQuestId() + " " + q.getTitle()
-                        + " (" + q.statDisplayName() + " " + q.getDifficulty() + ")";
+                        + " [Location: " + target.getName() + "] [Requires: "
+                        + q.statDisplayName() + " >= " + q.getDifficulty() + "]";
                 filled++;
             }
         }
-        Object pick = JOptionPane.showInputDialog(frame, "Attempt which quest?",
-                "Attempt Quest", JOptionPane.QUESTION_MESSAGE, null, names, names[0]);
+        if (here == 0) {
+            // Nothing attemptable here: show where to travel.
+            StringBuilder away = new StringBuilder();
+            for (int i = 0; i < quests.length && elsewhere > 0; i++) {
+                Quest q = quests[i];
+                if (q.isCompleted() || !player.hasDiscovered(q.getQuestId())) {
+                    continue;
+                }
+                Location target = world.getLocation(q.getLocationId());
+                if (target != null) {
+                    away.append("\n  - Travel to ").append(target.getName())
+                        .append(" for '").append(q.getTitle()).append('\'');
+                }
+            }
+            JOptionPane.showMessageDialog(frame,
+                    "No quests can be attempted from your current area"
+                    + (current == null ? "" : " (" + current.getName() + ")")
+                    + ".\nQuests are location-locked!" + away,
+                    "Attempt Quest", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+        Object pick = here == 1 ? names[0]
+                : JOptionPane.showInputDialog(frame, "Attempt which quest?",
+                        "Attempt Quest", JOptionPane.QUESTION_MESSAGE,
+                        null, names, names[0]);
         if (pick == null) {
             return;
         }
         for (int i = 0; i < names.length; i++) {
             if (names[i].equals(pick)) {
                 final int id = Integer.parseInt(names[i].substring(1, names[i].indexOf(' ')));
-                guarded(() -> world.attemptQuest(player, world.findQuestById(id))
+                guarded("ATTEMPT QUEST", () -> world.attemptQuest(player, world.findQuestById(id))
                         + "\n" + world.triggerTurnEvent(player), result -> {
                             refreshExplorerUi();
                             showNarrationDialog("Quest Outcome", result);
@@ -1669,7 +1851,7 @@ public class GameUI {
      * alternative to a full REST.
      */
     private void doCamp() {
-        guarded(() -> world.campAtLocation(player), result -> {
+        guarded("CAMP", () -> world.campAtLocation(player), result -> {
             refreshExplorerUi();
             showNarrationDialog("Quick Camp", result);
         });
@@ -1709,7 +1891,7 @@ public class GameUI {
         if (confirm != JOptionPane.YES_OPTION) {
             return;
         }
-        guarded(() -> world.restAtLocation(player, here.getId()), result -> {
+        guarded("REST", () -> world.restAtLocation(player, here.getId()), result -> {
             refreshExplorerUi();
         });
     }
@@ -1807,7 +1989,7 @@ public class GameUI {
      */
     private void doConclude() {
         endingShown = true;
-        guarded(() -> world.concludeAdventure(player, fileManager),
+        guarded("CONCLUDE", () -> world.concludeAdventure(player, fileManager),
                 result -> showEndingDialog(result));
     }
 
@@ -2035,24 +2217,37 @@ public class GameUI {
         card.setBorder(BorderFactory.createCompoundBorder(
                 BorderFactory.createTitledBorder("Add Location"),
                 BorderFactory.createEmptyBorder(4, 8, 4, 8)));
-        final JTextField nameF = new JTextField(12);
-        final JTextField regionF = new JTextField(12);
-        final JTextField biomeF = new JTextField(12);
-        final JTextField ecoF = new JTextField(4);
-        final JTextArea descF = new JTextArea(2, 12);
+        // Text fields with proper column widths; weightx + HORIZONTAL
+        // fill so they stretch to the full panel width and never
+        // squish to zero.
+        final JTextField nameF = new JTextField(16);
+        final JTextField regionF = new JTextField(16);
+        final JTextField biomeF = new JTextField(16);
+        final JTextField ecoF = new JTextField(6);
+        final JTextArea descF = new JTextArea(3, 16);
         descF.setLineWrap(true);
+        descF.setWrapStyleWord(true);
         addFormRow(card, "Name:", nameF, 0);
         addFormRow(card, "Region:", regionF, 1);
         addFormRow(card, "Biome:", biomeF, 2);
         addFormRow(card, "EcoHealth 0-100:", ecoF, 3);
+        // Lore: label + bounded scrollable area, full width.
         GridBagConstraints gc = new GridBagConstraints();
         gc.gridx = 0;
         gc.gridy = 4;
         gc.anchor = GridBagConstraints.NORTHWEST;
         gc.insets = new Insets(4, 4, 4, 4);
         card.add(new JLabel("Lore:"), gc);
+        gc = new GridBagConstraints();
         gc.gridx = 1;
-        card.add(new JScrollPane(descF), gc);
+        gc.gridy = 4;
+        gc.weightx = 1.0;
+        gc.weighty = 1.0;
+        gc.fill = GridBagConstraints.BOTH;
+        gc.insets = new Insets(4, 4, 4, 4);
+        JScrollPane descScroll = new JScrollPane(descF);
+        descScroll.setPreferredSize(new Dimension(220, 60));
+        card.add(descScroll, gc);
         JButton add = new JButton("Create Location");
         add.addActionListener(e -> {
             try {
@@ -2083,12 +2278,14 @@ public class GameUI {
                         "Invalid input", JOptionPane.WARNING_MESSAGE);
             }
         });
+        gc = new GridBagConstraints();
         gc.gridx = 0;
         gc.gridy = 5;
         gc.gridwidth = 2;
         gc.anchor = GridBagConstraints.CENTER;
+        gc.insets = new Insets(6, 4, 4, 4);
         card.add(add, gc);
-        card.setMaximumSize(new Dimension(Integer.MAX_VALUE, 260));
+        card.setMaximumSize(new Dimension(Integer.MAX_VALUE, 280));
         return card;
     }
 
@@ -2171,10 +2368,11 @@ public class GameUI {
         final JTextField ecoF = new JTextField(4);
         final JTextField xpF = new JTextField(4);
         final JTextField penF = new JTextField(4);
-        final javax.swing.JComboBox<String> statBox = new javax.swing.JComboBox<>(new String[] { "STR", "AGI", "LCK" });
+        final javax.swing.JComboBox<String> statBox = new javax.swing.JComboBox<>(
+                new String[] { "STR", "WIS", "AGI", "LCK" });
         addFormRow(card, "Title:", titleF, 0);
         addFormRow(card, "Location id:", locF, 1);
-        addFormRow(card, "Stat (STR/AGI/LCK):", statBox, 2);
+        addFormRow(card, "Skill Check (STR/WIS/AGI/LCK):", statBox, 2);
         addFormRow(card, "Difficulty 1-12:", diffF, 3);
         addFormRow(card, "Eco reward 1-40:", ecoF, 4);
         addFormRow(card, "XP reward 1-5:", xpF, 5);
@@ -2332,7 +2530,7 @@ public class GameUI {
             return;
         }
         final Location loc = target;
-        guarded(() -> world.generateQuestIdea(loc), idea -> {
+        guarded("AI QUEST IDEA", () -> world.generateQuestIdea(loc), idea -> {
             String[] parsed = parseQuestIdea(idea);
             if (parsed == null) {
                 showNarrationDialog("AI Quest Idea", "The spirits whisper:\n" + idea);

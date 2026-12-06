@@ -167,7 +167,7 @@ public class Quest {
             return;
         }
         String s = requiredStat.trim().toUpperCase();
-        if (s.equals("AGI") || s.equals("LCK")) {
+        if (s.equals("AGI") || s.equals("LCK") || s.equals("WIS")) {
             this.requiredStat = s;
         } else {
             this.requiredStat = "STR";
@@ -273,8 +273,8 @@ public class Quest {
         StringBuilder sb = new StringBuilder();
         sb.append("  Quest #").append(questId).append("  ").append(title).append('\n');
         sb.append("    At Location #").append(locationId)
-          .append(" | Tests ").append(statDisplayName())
-          .append(" | Difficulty ").append(difficulty).append('/').append(MAX_DIFFICULTY).append('\n');
+          .append(" | Requires: ").append(statDisplayName())
+          .append(" >= ").append(difficulty).append('\n');
         sb.append("    Rewards: +").append(ecoReward).append(" ecoHealth, +")
           .append(xpReward).append(" XP")
           .append(" | Risk: -").append(hpPenalty).append(" energy on failure")
@@ -294,6 +294,9 @@ public class Quest {
         }
         if ("LCK".equals(requiredStat)) {
             return "Luck (LCK)";
+        }
+        if ("WIS".equals(requiredStat)) {
+            return "Wisdom (WIS)";
         }
         return "Strength (STR)";
     }

@@ -457,8 +457,22 @@ public class WorldManager {
                     "You have not learned about this quest yet. Talk to the NPC spirits "
                     + "at its location first.");
         }
+        // LOCATION LOCK: the explorer must stand in the quest's
+        // target area - name-matched case-insensitively.
         Location loc = getLocation(quest.getLocationId());
+        Location here = getLocation(explorerLocationId);
+        if (loc == null) {
+            throw new GameValidationException(
+                    "The target area of this quest no longer exists.");
+        }
+        if (here == null || !here.getName().trim().equalsIgnoreCase(
+                loc.getName().trim())) {
+            throw new GameValidationException("You must travel to "
+                    + loc.getName().trim() + " before attempting this quest!");
+        }
 
+        // EXACT SKILL-CHECK ALIGNMENT: one stat-name resolver feeds
+        // the roll, the card, and the log so they can never diverge.
         int base;
         if ("AGI".equals(quest.getRequiredStat())) {
             base = player.getAgility();
@@ -476,10 +490,15 @@ public class WorldManager {
         boolean success = roll >= quest.getDifficulty();
 
         StringBuilder sb = new StringBuilder();
-        sb.append("  [Quest Check] ").append(quest.getRequiredStat())
+        // The log names the SAME stat (the quest's own full display
+        // name + exact required value) shown on the quest card.
+        String statName = quest.statDisplayName();
+        sb.append("  [Quest Check] Requires ").append(statName)
+          .append(" >= ").append(quest.getDifficulty())
+          .append(" | Your ").append(statName)
           .append(" ").append(base).append(" + luck bonus ").append(luckBonus)
-          .append(" = ").append(roll).append(" vs difficulty ")
-          .append(quest.getDifficulty()).append('\n');
+          .append(" = ").append(roll)
+          .append(" -> ").append(success ? "SUCCESS" : "FAIL").append('\n');
 
         if (success) {
             quest.setCompleted(true);
@@ -539,11 +558,18 @@ public class WorldManager {
     }
 
     /**
-     * Chance that completing a quest or talking to an NPC spawns a
-     * brand-new AI-generated quest (keeps the world stocked and
-     * quests truly unlimited).
+     * Chance that completing a quest spawns a brand-new
+     * AI-generated quest. Kept RARE (17%) so quests stay meaningful
+     * instead of flooding the board.
      */
-    private static final int QUEST_SPAWN_CHANCE = 60; // percent
+    private static final int QUEST_SPAWN_CHANCE = 17; // percent
+
+    /**
+     * Maximum simultaneous open quest-request board entries. New
+     * spawns are suppressed while the board is at this cap so
+     * requests never flood.
+     */
+    private static final int MAX_ACTIVE_REQUESTS = 3;
 
     /**
      * Permanently raises the stat a completed quest tested by +1
@@ -590,6 +616,12 @@ public class WorldManager {
         if ((int) (Math.random() * 100) >= QUEST_SPAWN_CHANCE) {
             return "";
         }
+        // Request cap: suppress new spawns while the board is full
+        // so open requests never flood.
+        int active = countActiveRequests(player);
+        if (active >= MAX_ACTIVE_REQUESTS) {
+            return "";
+        }
         Quest fresh = generateNewQuest(player);
         if (fresh == null || !addQuest(fresh)) {
             return "";
@@ -597,10 +629,22 @@ public class WorldManager {
         return "\n  * NEW QUEST APPEARED! #" + fresh.getQuestId() + ": '"
                 + fresh.getTitle() + "' at "
                 + getLocationName(fresh.getLocationId())
-                + " (tests " + fresh.statDisplayName()
-                + ", difficulty " + fresh.getDifficulty() + ", +"
+                + " (requires " + fresh.statDisplayName()
+                + " >= " + fresh.getDifficulty() + ", +"
                 + fresh.getEcoReward() + " eco, +" + fresh.getXpReward()
                 + " XP). Talk to the spirits there to unlock it!";
+    }
+
+    /**
+     * Counts the current active (spotted, unspoken) quest-request
+     * board entries for the player.
+     *
+     * @param player the player
+     * @return the active request count
+     */
+    public int countActiveRequests(Player player) {
+        return getQuestRequestBoard(player, new Location[60],
+                new NonPlayerCharacter[60]);
     }
 
     /**
@@ -630,12 +674,15 @@ public class WorldManager {
         int xpReward = 3 + (int) (Math.random() * 3);    // 3-5
         int hpPenalty = 8 + (int) (Math.random() * 9);   // 8-16
         // AI title when online; procedural template otherwise.
+        // Titles must be SHORT and SIMPLE: 2-3 everyday words.
         String title = askAIOrFallback(
-                "Invent ONE short quest title (max 6 words, plain English, "
-                + "no quotes) for an eco-quest RPG set in '" + target.getName()
+                "Invent ONE short quest title for an eco-quest RPG. Use ONLY "
+                + "2-3 simple everyday words (like 'Clean the River', 'Plant "
+                + "New Trees', 'Fix Broken Fence'). No quotes, no fancy or "
+                + "complicated words. Setting: '" + target.getName()
                 + "' (" + target.getBiome() + " biome, ecoHealth "
-                + target.getEcoHealth() + "/100). Lore: "
-                + target.getDescription() + " Answer with the title ONLY.",
+                + target.getEcoHealth() + "/100). "
+                + "Answer with the title ONLY.",
                 proceduralQuestTitle(target, stat));
         // Sanitise: one line, strip quotes, cap length.
         title = sanitiseQuestTitle(title);
@@ -667,11 +714,14 @@ public class WorldManager {
      * @return a template title
      */
     private String proceduralQuestTitle(Location loc, String stat) {
-        String[] verbs = { "Protect", "Restore", "Clean", "Replant", "Rescue",
-                "Guard", "Heal", "Renew" };
-        String verb = verbs[(int) (Math.random() * verbs.length)];
-        String object = loc.getBiome();
-        return verb + " the " + object + " of " + loc.getName();
+        // Short, plain, simple titles: 2-3 everyday words max.
+        String[] simple = { "Clean the River", "Plant New Trees",
+                "Fix Broken Fence", "Rescue Injured Deer",
+                "Clear Forest Trash", "Save the Birds", "Heal the Soil",
+                "Stop the Loggers", "Dig New Pond", "Move Fallen Trees",
+                "Feed Hungry Animals", "Repair Old Trail", "Water Dry Roots",
+                "Build Bird Nests", "Free Trapped Fox" };
+        return simple[(int) (Math.random() * simple.length)];
     }
 
     /**
@@ -736,17 +786,20 @@ public class WorldManager {
 
     /**
      * Runs the post-action turn event (called after EVERY Explorer
-     * action: travel, training, quest attempt, rest, talk). Every
-     * region is vulnerable - there is no safe zone. The event mix:
+     * action: travel, training, quest attempt, CAMP, REST, talk).
+     * Every region is vulnerable - there is no safe zone, and no
+     * action skips this check (anti-cheese: spamming cheap actions
+     * still degrades the world). The harsh event mix:
      * <ul>
-     *   <li>32% chance an environmental hazard (illegal logging,
+     *   <li>40% chance an environmental hazard (illegal logging,
      *       drought, pollution spill, wildfire...) strikes a RANDOM
-     *       location and lowers its ecoHealth, clamped at 0.</li>
-     *   <li>15% chance a personal hazard (rough terrain, sudden
-     *       storm, fatigue) drains one random stat by 1, clamped at
-     *       minimum 1. High Agility can soften the blow.</li>
-     *   <li>30% blessing (+energy for the player).</li>
-     *   <li>23% calm travel (nothing happens).</li>
+     *       location for a HEAVY 10-20 ecoHealth loss, clamped
+     *       at 0.</li>
+     *   <li>18% chance a personal hazard (rough terrain, sudden
+     *       storm, fatigue) drains one random stat by 1 (clamped at
+     *       1) AND saps 5-10 energy. High Agility can dodge it.</li>
+     *   <li>22% blessing (+energy for the player).</li>
+     *   <li>20% calm travel (nothing happens).</li>
      * </ul>
      * Also advances the player's turn counter. Every outcome is
      * reported in the ultra-clear before -> after change format.
@@ -776,15 +829,89 @@ public class WorldManager {
         } else {
             sb.append("Calm travel. Nothing happens.");
         }
+        // UNIVERSAL QUEST-REQUEST SPAWN HOOK: rolls on EVERY player
+        // action (travel, train, camp, rest, speak, quest attempt)
+        // since they all end with this turn event - not just
+        // Explore. ~20% per turn; new NPC quests update the global
+        // board immediately via the sighting system.
+        sb.append(rollNpcRequestSpawn(player));
         return sb.toString();
     }
 
-    /** Chance (percent) per turn of an eco-degradation event.
-     *  Raised back to 30% for higher difficulty. */
-    private static final int ECO_DEGRADE_CHANCE = 30;
+    /**
+     * Chance per turn that a new NPC quest request appears somewhere
+     * in the world (rolled in the universal end-of-turn hook so it
+     * applies to every action, not just Explore). Kept balanced at
+     * ~20%.
+     */
+    private static final int REQUEST_SPAWN_CHANCE = 20; // percent
 
-    /** Chance (percent) per turn of a personal stat-drain hazard. */
-    private static final int STAT_DRAIN_CHANCE = 15;
+    /**
+     * Rolls the per-turn quest-request spawn: picks a random
+     * location and, when below the active-request cap, spots a new
+     * (unspoken, unspotted) resident NPC so its request appears on
+     * the global board. Returns an announcement line, or "".
+     *
+     * @param player the acting player (for the board cap)
+     * @return the log line, or ""
+     */
+    private String rollNpcRequestSpawn(Player player) {
+        if ((int) (Math.random() * 100) >= REQUEST_SPAWN_CHANCE) {
+            return "";
+        }
+        // Respect the active-request cap so the board never floods.
+        if (countActiveRequests(player) >= MAX_ACTIVE_REQUESTS) {
+            return "";
+        }
+        Location[] locs = listLocations();
+        if (locs.length == 0) {
+            return "";
+        }
+        // Collect NPCs not yet spotted anywhere (up to 2 new spots
+        // per roll for variety).
+        NonPlayerCharacter[] all = listNpcs();
+        NonPlayerCharacter[] candidates = new NonPlayerCharacter[all.length];
+        int candCount = 0;
+        for (int i = 0; i < all.length; i++) {
+            if (!isNpcSpotted(all[i].getId())) {
+                candidates[candCount] = all[i];
+                candCount++;
+            }
+        }
+        if (candCount == 0) {
+            return "";
+        }
+        int spots = Math.min(candCount, 1 + (int) (Math.random() * 2));
+        StringBuilder announce = new StringBuilder();
+        for (int s = 0; s < spots; s++) {
+            NonPlayerCharacter npc =
+                    candidates[(int) (Math.random() * candCount)];
+            if (npc == null || isNpcSpotted(npc.getId())
+                    || spottedCount >= spottedNpcIds.length) {
+                continue;
+            }
+            spottedLocIds[spottedCount] = npc.getLocationId();
+            spottedNpcIds[spottedCount] = npc.getId();
+            spottedCount++;
+            if (announce.length() == 0) {
+                announce.append("\n  * QUEST REQUEST! ");
+            } else {
+                announce.append("\n  * QUEST REQUEST! ");
+            }
+            announce.append(npc.getName()).append(" is waiting in ")
+              .append(getLocationName(npc.getLocationId()))
+              .append(" with a new quest - travel there to speak with them!");
+        }
+        return announce.toString();
+    }
+
+    /** Chance (percent) per turn of an eco-degradation event.
+     *  Harsh balance: 40% negative-event pressure per turn. */
+    private static final int ECO_DEGRADE_CHANCE = 40;
+
+    /** Chance (percent) per turn of a personal stat-drain hazard
+     *  that ALSO saps energy (harsh anti-cheese punishment). */
+    private static final int STAT_DRAIN_CHANCE = 18;
 
     /**
      * Applies a personal hazard (rough terrain, sudden storm,
@@ -840,12 +967,25 @@ public class WorldManager {
             }
             if (player.getStrength() <= 1 && player.getWisdom() <= 1
                     && player.getAgility() <= 1 && player.getLuck() <= 1) {
-                return "HAZARD! " + hazard + " - but all your stats are "
-                        + "already at the floor (1). No stat change.";
+                // All stats floored: the hazard still saps energy.
+                int sap = 5 + (int) (Math.random() * 6); // 5-10
+                int energyBefore = player.getEnergy();
+                player.takeDamage(sap);
+                return "HAZARD! " + hazard + " -> Energy -" + sap + " ("
+                        + energyBefore + " -> " + player.getEnergy() + "/"
+                        + player.getMaxEnergy() + ") - your stats are all "
+                        + "at the floor (1).";
             }
         }
+        // Harsh punishment: the hazard ALSO saps 5-10 energy on top
+        // of the stat loss (anti-cheese pressure).
+        int sap = 5 + (int) (Math.random() * 6); // 5-10
+        int energyBefore = player.getEnergy();
+        player.takeDamage(sap);
         return "HAZARD! " + hazard + " -> " + statName + " -1 ("
-                + before + " -> " + after + ").";
+                + before + " -> " + after + "), Energy -" + sap + " ("
+                + energyBefore + " -> " + player.getEnergy() + "/"
+                + player.getMaxEnergy() + ").";
     }
 
     /**
@@ -883,8 +1023,8 @@ public class WorldManager {
         }
         Location target = targets[(int) (Math.random() * filled)];
         String hazard = ECO_HAZARDS[(int) (Math.random() * ECO_HAZARDS.length)];
-        // Gentler damage: 3-9 (down from 5-15) for balanced play.
-        int damage = 3 + (int) (Math.random() * 7);
+        // Harsh damage: 10-20 per strike (anti-cheese pressure).
+        int damage = 10 + (int) (Math.random() * 11);
         int before = target.getEcoHealth();
         target.adjustEcoHealth(-damage);
         int after = target.getEcoHealth();
@@ -1287,10 +1427,11 @@ public class WorldManager {
     }
 
     /**
-     * Chance (percent) that any given NPC is spotted at its home
-     * location during a visit ("maybe an NPC is there, maybe not").
+     * Chance that any given NPC is spotted at its home location
+     * during a visit. Kept RARE (18%) so new quest requests feel
+     * meaningful instead of flooding the board.
      */
-    private static final int NPC_SPOT_CHANCE = 65;
+    private static final int NPC_SPOT_CHANCE = 18;
 
     /**
      * Per-location spotted-NPC lists (parallel plain arrays: ids of
@@ -1509,6 +1650,27 @@ public class WorldManager {
     }
 
     /**
+     * Returns the 4-tier eco status band text matching the GUI's
+     * badge scheme: THRIVING (75+), VULNERABLE (45-74), UNSTABLE
+     * (20-44), CRITICAL (below 20).
+     *
+     * @param eco the ecoHealth value (0-100)
+     * @return the band label
+     */
+    public static String ecoBandText(int eco) {
+        if (eco >= 75) {
+            return "THRIVING";
+        }
+        if (eco >= 45) {
+            return "VULNERABLE";
+        }
+        if (eco >= 20) {
+            return "UNSTABLE";
+        }
+        return "CRITICAL";
+    }
+
+    /**
      * Returns a compact world summary for the GUI status bar.
      *
      * @return "X locations | Y NPCs | Z quests (D done) | avg ecoHealth A/100"
@@ -1611,11 +1773,13 @@ public class WorldManager {
         String fallback = "The wild lands are in trouble - storms, dirty water, "
                 + "and animals moving away.\n\n"
                 + "You are " + player.getUsername() + ", a new explorer ready to help.\n"
+                + "Your stats: Strength, Wisdom, Agility, and Luck.\n"
                 + "TRAVEL to a location and look around. You might spot a spirit "
                 + "there - or you might not.\n"
                 + "TALK to any spirit you meet: they hand out quests.\n"
-                + "FINISH quests to heal the land. But watch your energy - the "
-                + "road can hurt you.\n\n"
+                + "FINISH quests to heal the land - but only in the area where "
+                + "the quest was given. Watch your energy - the road can hurt "
+                + "you, and the wilds themselves can take damage.\n\n"
                 + "Grab your gear - the wilds are waiting. " + worldState;
         return askAIOrFallback(prompt, fallback);
     }
@@ -1696,8 +1860,27 @@ public class WorldManager {
                 avgEco, healthBand, locCount));
         report.append(String.format("  Thriving: %d | Vulnerable/Moderate: %d | Critical: %d%n",
                 thrivingCount, vulnerableCount, criticalCount));
-        report.append(String.format("  Final HP: %d/100 | Turns taken: %d%n",
-                player.getHp(), player.getTurnCount()));
+        // Per-location real state (accurate final world snapshot).
+        report.append("  Final state of every region:\n");
+        for (int i = 0; i < elementCount; i++) {
+            if (elements[i] instanceof Location) {
+                Location loc = (Location) elements[i];
+                report.append(String.format("    - %s (%s): ecoHealth %d/100 [%s]%n",
+                        loc.getName(), loc.getBiome(), loc.getEcoHealth(),
+                        ecoBandText(loc.getEcoHealth())));
+            }
+        }        // Energy is clamped to [0, maxEnergy] and shown against the
+        // player's ACTUAL max (never a hardcoded /100).
+        report.append(String.format("  Final Energy: %d/%d (clamped) | Turns taken: %d%n",
+                player.getEnergy(), player.getMaxEnergy(),
+                player.getTurnCount()));
+        report.append(String.format("  Final stats: STR %d | WIS %d | AGI %d | LCK %d%n",
+                player.getStrength(), player.getWisdom(),
+                player.getAgility(), player.getLuck()));
+        report.append(String.format("  Ending trigger: %s%n",
+                player.getEnergy() <= 0
+                        ? "COLLAPSE (energy reached 0)"
+                        : "VOLUNTARY (player concluded the expedition)"));
 
         // Dynamic ending tier: driven by the ecological state of ALL
         // locations (thriving / mixed / vulnerable / critical / collapse).
@@ -1716,8 +1899,9 @@ public class WorldManager {
         String prompt = "Write the ending paragraph (exactly 3-4 SHORT punchy "
                 + "sentences of plain, direct English - no poetry, no riddles) "
                 + "of an eco-quest RPG story. The explorer " + player.getUsername()
-                + " ended with " + player.getHp() + "/100 HP after " + player.getTurnCount()
-                + " turns. " + questContext + " The world's average ecoHealth is "
+                + " ended with " + player.getEnergy() + "/"
+                + player.getMaxEnergy() + " energy after "
+                + player.getTurnCount() + " turns. " + questContext + " The world's average ecoHealth is "
                 + String.format("%.1f", avgEco) + "/100. "
                 + "The ending tier is '" + endingTier + "'."
                 + (masteryEpilogue == null ? "" : " The hero's epilogue is '"

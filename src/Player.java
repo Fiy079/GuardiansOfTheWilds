@@ -133,14 +133,16 @@ public class Player extends User {
                   int wisdom, int agility, int luck, int turnCount,
                   int xp, int level) {
         super(username, password, "EXPLORER");
-        this.energy = energy;
+        this.level = Math.max(1, level);
+        // Clamp persisted energy into [0, maxEnergy] so a corrupted
+        // save file can never show impossible values like 120/105.
+        this.energy = Math.min(getMaxEnergy(), Math.max(0, energy));
         this.strength = strength;
         this.wisdom = wisdom;
         this.agility = agility;
         this.luck = luck;
         this.turnCount = turnCount;
         this.xp = xp;
-        this.level = Math.max(1, level);
     }
 
     /**
@@ -158,7 +160,7 @@ public class Player extends User {
      * @return current energy (0..max)
      */
     public int getHp() {
-        return energy;
+        return Math.min(getMaxEnergy(), Math.max(0, energy));
     }
 
     /**
@@ -167,7 +169,7 @@ public class Player extends User {
      * @return current energy
      */
     public int getEnergy() {
-        return energy;
+        return Math.min(getMaxEnergy(), Math.max(0, energy));
     }
 
     /**

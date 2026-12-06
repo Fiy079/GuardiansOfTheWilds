@@ -98,10 +98,10 @@ public class Main {
         // Starting quests with rich rewards; many more are generated
         // dynamically via AI (and procedurally offline) as the
         // explorer talks to spirits and completes quests - the pool
-        // is unlimited.
-        world.addQuest(new Quest(1, "Clear the Landslide Trail", 1, "STR", 5, 30, 4, 10, false));
-        world.addQuest(new Quest(2, "Swing the Canopy Rope Line", 1, "AGI", 6, 25, 3, 12, false));
-        world.addQuest(new Quest(3, "Read the Fog's Warning", 2, "LCK", 7, 35, 4, 15, false));
-        world.addQuest(new Quest(4, "Plant the Storm-Break Seedlings", 3, "STR", 9, 40, 5, 18, false));
+        // is unlimited. Titles stay short and simple.
+        world.addQuest(new Quest(1, "Clear the Trail", 1, "STR", 5, 30, 4, 10, false));
+        world.addQuest(new Quest(2, "Cross the Rope Line", 1, "AGI", 6, 25, 3, 12, false));
+        world.addQuest(new Quest(3, "Read the Fog Signs", 2, "LCK", 7, 35, 4, 15, false));
+        world.addQuest(new Quest(4, "Plant New Trees", 3, "STR", 9, 40, 5, 18, false));
     }
 }
