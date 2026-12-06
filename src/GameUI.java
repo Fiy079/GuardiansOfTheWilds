@@ -43,6 +43,7 @@ import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
+import java.awt.GridLayout;
 import java.awt.Insets;
 import java.awt.RenderingHints;
 import java.awt.event.ActionEvent;
@@ -182,11 +183,16 @@ public class GameUI {
     }
 
     /**
-     * Shows the main window.
+     * Shows the main window. The explorer dashboard's main split
+     * divider self-centres at 50% via its component listener once
+     * the layout is realised.
      */
     public void show() {
         frame.setVisible(true);
     }
+
+    /** The explorer dashboard's main horizontal split pane. */
+    private JSplitPane explorerSplit;
 
     // ------------------------------------------------------------------
     // Shared helpers
@@ -274,15 +280,24 @@ public class GameUI {
                         if (onDone != null) {
                             onDone.handle(result);
                         }
-                        // Forced campaign ending: any action that
-                        // drops the explorer's energy to 0 immediately
-                        // ends the expedition (exhaustion collapse).
-                        if (player != null && player.isDefeated()
-                                && !endingShown) {
+                        // Forced defeat endings: 0 energy OR any single
+                        // location collapsed to 0 ecoHealth - both end
+                        // the expedition immediately.
+                        if (player != null && !endingShown
+                                && world.isForcedDefeat(player.getEnergy())) {
                             endingShown = true;
-                            logTurnBlock("COLLAPSE",
-                                    "ENERGY 0! You collapse from exhaustion - "
-                                    + "the expedition is over.");
+                            Location fallen = world.findCollapsedLocation();
+                            if (fallen != null) {
+                                logTurnBlock("ECOLOGICAL COLLAPSE",
+                                        "DEFEAT! " + fallen.getName()
+                                        + " has fallen to 0 ecoHealth - the "
+                                        + "wilds could not hold on. The "
+                                        + "expedition is over.");
+                            } else {
+                                logTurnBlock("COLLAPSE",
+                                        "ENERGY 0! You collapse from exhaustion "
+                                        + "- the expedition is over.");
+                            }
                             guarded("CONCLUDE",
                                     () -> world.concludeAdventure(player,
                                     fileManager), endingResult ->
@@ -1030,7 +1045,11 @@ public class GameUI {
         questCard.add(questScroll, BorderLayout.CENTER);
         left.add(questCard);
 
-        // Right: NPC radar (Quest Requests / Local Sightings) + event log.
+        // Right column: Quest Requests (upper-right quadrant) and
+        // Event Log (lower-right quadrant), stacked with an EXACT
+        // 50/50 vertical split via GridLayout(2,1) - each panel gets
+        // exactly one quarter of the dashboard area and they stay
+        // identical in size no matter how content grows.
         // A JTextPane so turn headers can be bolded/tinted.
         eventLog = new javax.swing.JTextPane();
         eventLog.setEditable(false);
@@ -1043,13 +1062,9 @@ public class GameUI {
         // Quest Requests radar: which locations have spotted,
         // unspoken NPCs ready to talk. Large, legible panel with
         // generous font, padding, and row spacing.
-        JPanel right = new JPanel();
-        right.setLayout(new javax.swing.BoxLayout(right, javax.swing.BoxLayout.Y_AXIS));
-        right.setBackground(new Color(250, 248, 240));
         radarModel = new DefaultListModel<String>();
         radarList = new JList<String>(radarModel);
         radarList.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
-        radarList.setVisibleRowCount(5);
         radarList.setFont(new Font("SansSerif", Font.BOLD, 14));
         radarList.setForeground(new Color(60, 50, 30));
         radarList.setBackground(new Color(248, 246, 238));
@@ -1065,15 +1080,38 @@ public class GameUI {
                         new Font("SansSerif", Font.BOLD, 14),
                         new Color(120, 80, 30)),
                 BorderFactory.createEmptyBorder(4, 4, 4, 4)));
-        radarScroll.setPreferredSize(new Dimension(360, 160));
-        radarScroll.setMaximumSize(new Dimension(Integer.MAX_VALUE, 190));
+
+        // EXACT 50/50 vertical split: GridLayout(2,1) gives both
+        // panels identical height (filling the full right column),
+        // so the radar is the top-right quarter and the log is the
+        // bottom-right quarter of the dashboard.
+        JPanel right = new JPanel(new GridLayout(2, 1, 0, 8));
+        right.setBackground(new Color(250, 248, 240));
         right.add(radarScroll);
         right.add(logScroll);
 
-        JSplitPane split = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, left, right);
-        split.setResizeWeight(0.55);
-        split.setDividerLocation(420);
-        panel.add(split, BorderLayout.CENTER);
+        // Main split: the right column occupies exactly 50% of the
+        // dashboard width (and the left column the other 50%).
+        explorerSplit = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, left, right);
+        explorerSplit.setResizeWeight(0.5);
+        explorerSplit.setBorder(null);
+        explorerSplit.setDividerSize(6);
+        // Keep the divider centred at exactly 50% whenever the pane
+        // is resized or first realised (the user can still drag it
+        // afterwards; resizeWeight keeps the 50/50 ratio on window
+        // resizes).
+        explorerSplit.addComponentListener(new java.awt.event.ComponentAdapter() {
+            private boolean centred = false;
+
+            @Override
+            public void componentResized(java.awt.event.ComponentEvent e) {
+                if (!centred && explorerSplit.getWidth() > 0) {
+                    explorerSplit.setDividerLocation(0.5);
+                    centred = true;
+                }
+            }
+        });
+        panel.add(explorerSplit, BorderLayout.CENTER);
 
         // Bottom: RPG Action Deck - styled action cards with emblems,
         // titles, flavor subtitles, hover highlights, and color
@@ -2644,6 +2682,14 @@ public class GameUI {
         game.add(exit);
         bar.add(game);
 
+        // Stats passive guide: a compact button/menu right next to
+        // Help summarising the 4 stats and their exact passives.
+        JMenu stats = new JMenu("Stats");
+        JMenuItem guide = new JMenuItem("Stats & Passives Guide");
+        guide.addActionListener(e -> showStatsGuide());
+        stats.add(guide);
+        bar.add(stats);
+
         JMenu help = new JMenu("Help");
         JMenuItem about = new JMenuItem("About");
         about.addActionListener(e -> JOptionPane.showMessageDialog(frame,
@@ -2656,6 +2702,44 @@ public class GameUI {
         help.add(about);
         bar.add(help);
         return bar;
+    }
+
+    /**
+     * Shows the Stats & Passives guide: a clean, well-formatted
+     * popup summarising all 4 stats and their exact gameplay
+     * passives (Strength, Wisdom, Agility, Luck).
+     */
+    private void showStatsGuide() {
+        StringBuilder sb = new StringBuilder();
+        sb.append("STATS & PASSIVES GUIDE\n");
+        sb.append("======================\n\n");
+        sb.append("STRENGTH\n");
+        sb.append("  Boosts Strength skill-check rolls and physical\n");
+        sb.append("  quest success (heavy work: clearing, planting).\n\n");
+        sb.append("WISDOM\n");
+        sb.append("  Boosts Wisdom checks and reduces ecoHealth damage\n");
+        sb.append("  from negative environmental events (-1 damage per\n");
+        sb.append("  2 Wisdom, at least 1 always gets through).\n\n");
+        sb.append("AGILITY\n");
+        sb.append("  Boosts Agility checks and grants a capped chance\n");
+        sb.append("  to dodge negative stat/energy hazards (3% per\n");
+        sb.append("  point, max 40% - never full immunity).\n\n");
+        sb.append("LUCK\n");
+        sb.append("  Adds bonus roll points across skill checks and\n");
+        sb.append("  improves favorable turn outcomes (better training\n");
+        sb.append("  success and quest rolls).\n\n");
+        sb.append("All stats train up to 10. Completing a quest\n");
+        sb.append("permanently raises the stat it tested by +1!");
+        JTextArea area = new JTextArea(sb.toString());
+        area.setEditable(false);
+        area.setCaretPosition(0);
+        area.setFont(new Font("Monospaced", Font.PLAIN, 13));
+        area.setBackground(new Color(252, 251, 247));
+        area.setBorder(BorderFactory.createEmptyBorder(10, 12, 10, 12));
+        JScrollPane scroll = new JScrollPane(area);
+        scroll.setPreferredSize(new Dimension(460, 340));
+        JOptionPane.showMessageDialog(frame, scroll,
+                "Stats & Passives Guide", JOptionPane.INFORMATION_MESSAGE);
     }
 
 }

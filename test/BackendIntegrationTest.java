@@ -81,19 +81,30 @@ public class BackendIntegrationTest {
         System.out.println("    stat drains: " + drains + "/300 turns");
         check("stat-drain hazard fires (~15%)", drains > 15);
 
-        // --- agility dodge softens stat drains ---
+        // --- agility dodge softens stat drains (capped at 40%) ---
         Player dodgy = new Player("dodgy", "x");
-        Player clumsy = new Player("clumsy", "x");
-        // Force high vs low agility via repeated visits is random;
-        // just verify the dodge message can occur over many turns.
+        // CAPPED DODGE VERIFICATION: raise agility to max (10) via
+        // boosts, then confirm the dodge chance never exceeds 40
+        // (10 * 3 = 30 <= cap) and that hazards still sometimes hit
+        // (no full immunity).
+        for (int i = 0; i < 20; i++) {
+            dodgy.boostStat(Player.BOOST_AGI);
+        }
         boolean dodgeSeen = false;
-        for (int i = 0; i < 200; i++) {
-            String ev = world.triggerTurnEvent(clumsy);
-            if (ev.contains("AGILITY let you dodge")) {
+        boolean hazardHit = false;
+        for (int i = 0; i < 600; i++) {
+            String ev = world.triggerTurnEvent(dodgy);
+            if (ev.contains("capped 40%") && ev.contains("let you avoid it")) {
                 dodgeSeen = true;
             }
+            if (ev.contains("HAZARD!") && ev.contains("-1 (")) {
+                hazardHit = true;
+            }
         }
-        check("agility dodge message appears in hazards", dodgeSeen);
+        check("capped agility dodge message appears in hazards",
+                dodgeSeen);
+        check("even max-agility players still take stat hazards (no immunity)",
+                hazardHit);
         check("dodge helper applies reduced damage",
                 dodgy.takeDamageWithDodge(0) == 0);
 
@@ -126,117 +137,117 @@ public class BackendIntegrationTest {
         }
         check("undiscovered quest attempt throws", threw);
 
-        // --- BUG 1 verification: global board shows requests from
-        // OTHER areas while the player stands elsewhere ---
-        // Spot an NPC at location 1 (Area 1) while the player
-        // "stands" at location 2 (Area 2).
-        boolean spotted4 = false;
-        for (int i = 0; i < 60 && !spotted4; i++) {
-            world.rollNpcPresence(1);
-            spotted4 = world.isNpcSpotted(4);
+    // --- BUG 1 verification: global board shows requests from
+    // OTHER areas while the player stands elsewhere ---
+    // Spot Adam (id 5) at location 1 (Area 1) while the player
+    // "stands" at location 2 (Area 2).
+    boolean spottedAdam = false;
+    for (int i = 0; i < 60 && !spottedAdam; i++) {
+        world.rollNpcPresence(1);
+        spottedAdam = world.isNpcSpotted(5);
+    }
+    // The player stands at Area 2 (Mistveil Peaks).
+    world.setExplorerLocation(2);
+    Location[] boardLocs = new Location[60];
+    NonPlayerCharacter[] boardNpcs = new NonPlayerCharacter[60];
+    int entries = world.getQuestRequestBoard(p, boardLocs, boardNpcs);
+    boolean area1RequestVisibleWhileAtArea2 = false;
+    for (int i = 0; i < entries; i++) {
+        if (boardNpcs[i].getId() == 5
+                && boardLocs[i] != null && boardLocs[i].getId() == 1) {
+            area1RequestVisibleWhileAtArea2 = true;
         }
-        // The player stands at Area 2 (Mistveil Peaks).
-        world.setExplorerLocation(2);
-        Location[] boardLocs = new Location[60];
-        NonPlayerCharacter[] boardNpcs = new NonPlayerCharacter[60];
-        int entries = world.getQuestRequestBoard(p, boardLocs, boardNpcs);
-        boolean area1RequestVisibleWhileAtArea2 = false;
-        for (int i = 0; i < entries; i++) {
-            if (boardNpcs[i].getId() == 4
-                    && boardLocs[i] != null && boardLocs[i].getId() == 1) {
-                area1RequestVisibleWhileAtArea2 = true;
-            }
+    }
+    System.out.println("    board entries while at Area 2: " + entries);
+    check("BUG 1: Area 1 request visible while standing in Area 2",
+            area1RequestVisibleWhileAtArea2);
+    // Speaking from Area 2 to an Area 1 NPC is impossible: the
+    // ready list at Area 2 must NOT contain the Area 1 NPC.
+    NonPlayerCharacter[] readyAtArea2 = world.getReadyNpcs(p, 2);
+    boolean area1NpcNotSpeakableFromArea2 = true;
+    for (int i = 0; i < readyAtArea2.length; i++) {
+        if (readyAtArea2[i].getId() == 5) {
+            area1NpcNotSpeakableFromArea2 = false;
         }
-        System.out.println("    board entries while at Area 2: " + entries);
-        check("BUG 1: Area 1 request visible while standing in Area 2",
-                area1RequestVisibleWhileAtArea2);
-        // Speaking from Area 2 to an Area 1 NPC is impossible: the
-        // ready list at Area 2 must NOT contain the Area 1 NPC.
-        NonPlayerCharacter[] readyAtArea2 = world.getReadyNpcs(p, 2);
-        boolean area1NpcNotSpeakableFromArea2 = true;
-        for (int i = 0; i < readyAtArea2.length; i++) {
-            if (readyAtArea2[i].getId() == 4) {
-                area1NpcNotSpeakableFromArea2 = false;
-            }
-        }
-        check("BUG 1: SPEAK gating excludes Area 1 NPC while at Area 2",
-                area1NpcNotSpeakableFromArea2);
+    }
+    check("BUG 1: SPEAK gating excludes Area 1 NPC while at Area 2",
+            area1NpcNotSpeakableFromArea2);
 
-        // --- board accumulates: re-rolling never wipes an unspoken
-        // sighting (requests don't flicker off) ---
-        int boardBefore = world.getQuestRequestBoard(p,
-                new Location[60], new NonPlayerCharacter[60]);
-        for (int i = 0; i < 5; i++) {
-            world.rollNpcPresence(2); // re-roll Area 2 repeatedly
+    // --- board accumulates: re-rolling never wipes an unspoken
+    // sighting (requests don't flicker off) ---
+    int boardBefore = world.getQuestRequestBoard(p,
+            new Location[60], new NonPlayerCharacter[60]);
+    for (int i = 0; i < 5; i++) {
+        world.rollNpcPresence(2); // re-roll Area 2 repeatedly
+    }
+    int boardAfter = world.getQuestRequestBoard(p,
+            new Location[60], new NonPlayerCharacter[60]);
+    check("sightings accumulate (re-visits never wipe the board)",
+            boardAfter >= boardBefore && world.isNpcSpotted(5));
+
+    // --- BUG 2 verification: 1 NPC conversation = exactly 1
+    // quest (two NPCs in Area 1 -> two talks -> two quests) ---
+    // Travel to Area 1: both NPCs (Adam=5, Maya=6) spotted.
+    world.setExplorerLocation(1);
+    boolean spottedMaya = false;
+    for (int i = 0; i < 60 && !spottedMaya; i++) {
+        world.rollNpcPresence(1);
+        spottedMaya = world.isNpcSpotted(6);
+    }
+    p.resetSpokenNpcs();
+    int questsKnownBefore = countDiscovered(p, world);
+    // Talk #1: Adam unlocks exactly ONE quest.
+    String talk1 = world.talkToNpc(p, 5);
+    int learnedTalk1 = countDiscovered(p, world) - questsKnownBefore;
+    System.out.println("    quests unlocked by talk #1: " + learnedTalk1);
+    check("BUG 2: first conversation unlocks EXACTLY one quest",
+            learnedTalk1 == 1 && talk1.contains("QUEST LEARNED"));
+    check("talk #1 output lists exactly one quest line",
+            countQuestLearnedLines(talk1) == 1);
+    check("BUG 2: talk #1 NPC marked spoken", p.hasSpokenTo(5));
+    // Adam's sighting is resolved: off the board; Maya (same area)
+    // still waiting.
+    check("talk #1 removes only that NPC from the board",
+            !world.isNpcSpotted(5) && world.isNpcSpotted(6));
+
+    // Talk #2: Maya unlocks exactly ONE more quest.
+    int questsKnownAfterTalk1 = countDiscovered(p, world);
+    String talk2 = world.talkToNpc(p, 6);
+    int learnedTalk2 = countDiscovered(p, world) - questsKnownAfterTalk1;
+    System.out.println("    quests unlocked by talk #2: " + learnedTalk2);
+    check("BUG 2: second conversation (other NPC) unlocks exactly one more",
+            learnedTalk2 == 1 && talk2.contains("QUEST LEARNED"));
+
+    // --- second talk to same NPC this visit throws ---
+    threw = false;
+    try {
+        world.talkToNpc(p, 5); // already spoken this visit
+    } catch (GameValidationException gve) {
+        threw = true;
+    }
+    check("second talk to same NPC this visit throws", threw);
+
+    // --- travel resets spoken state ---
+    p.resetSpokenNpcs();
+    check("resetSpokenNpcs clears the visit", !p.hasSpokenTo(5));
+
+    // After reset, spoken state clears but resolved sightings
+    // stay resolved until RE-SPOTTED (by a visit or the new
+    // per-turn request spawn). The invariant: the ready list can
+    // ONLY contain NPCs that are currently spotted AND unspoken
+    // this visit - a spoken NPC never appears, even if the
+    // universal spawn hook re-spots others.
+    NonPlayerCharacter[] readyBefore = world.getReadyNpcs(p, 1);
+    boolean readyListValid = true;
+    for (int i = 0; i < readyBefore.length; i++) {
+        if (p.hasSpokenTo(readyBefore[i].getId())
+                || !world.isNpcSpotted(readyBefore[i].getId())) {
+            readyListValid = false;
         }
-        int boardAfter = world.getQuestRequestBoard(p,
-                new Location[60], new NonPlayerCharacter[60]);
-        check("sightings accumulate (re-visits never wipe the board)",
-                boardAfter >= boardBefore && world.isNpcSpotted(4));
-
-        // --- BUG 2 verification: 1 NPC conversation = exactly 1
-        // quest (two NPCs in Area 1 -> two talks -> two quests) ---
-        // Travel to Area 1: both NPCs (Nyai=4, Si Kancil=5) spotted.
-        world.setExplorerLocation(1);
-        boolean spotted5 = false;
-        for (int i = 0; i < 60 && !spotted5; i++) {
-            world.rollNpcPresence(1);
-            spotted5 = world.isNpcSpotted(5);
-        }
-        p.resetSpokenNpcs();
-        int questsKnownBefore = countDiscovered(p, world);
-        // Talk #1: Nyai unlocks exactly ONE quest.
-        String talk1 = world.talkToNpc(p, 4);
-        int learnedTalk1 = countDiscovered(p, world) - questsKnownBefore;
-        System.out.println("    quests unlocked by talk #1: " + learnedTalk1);
-        check("BUG 2: first conversation unlocks EXACTLY one quest",
-                learnedTalk1 == 1 && talk1.contains("QUEST LEARNED"));
-        check("talk #1 output lists exactly one quest line",
-                countQuestLearnedLines(talk1) == 1);
-        check("BUG 2: talk #1 NPC marked spoken", p.hasSpokenTo(4));
-        // Nyai's sighting is resolved: off the board; Si Kancil
-        // (same area) still waiting.
-        check("talk #1 removes only that NPC from the board",
-                !world.isNpcSpotted(4) && world.isNpcSpotted(5));
-
-        // Talk #2: Si Kancil unlocks exactly ONE more quest.
-        int questsKnownAfterTalk1 = countDiscovered(p, world);
-        String talk2 = world.talkToNpc(p, 5);
-        int learnedTalk2 = countDiscovered(p, world) - questsKnownAfterTalk1;
-        System.out.println("    quests unlocked by talk #2: " + learnedTalk2);
-        check("BUG 2: second conversation (other NPC) unlocks exactly one more",
-                learnedTalk2 == 1 && talk2.contains("QUEST LEARNED"));
-
-        // --- second talk to same NPC this visit throws ---
-        threw = false;
-        try {
-            world.talkToNpc(p, 4); // already spoken this visit
-        } catch (GameValidationException gve) {
-            threw = true;
-        }
-        check("second talk to same NPC this visit throws", threw);
-
-        // --- travel resets spoken state ---
-        p.resetSpokenNpcs();
-        check("resetSpokenNpcs clears the visit", !p.hasSpokenTo(4));
-
-        // After reset, spoken state clears but resolved sightings
-        // stay resolved until RE-SPOTTED (by a visit or the new
-        // per-turn request spawn). The invariant: the ready list can
-        // ONLY contain NPCs that are currently spotted AND unspoken
-        // this visit - a spoken NPC never appears, even if the
-        // universal spawn hook re-spots others.
-        NonPlayerCharacter[] readyBefore = world.getReadyNpcs(p, 1);
-        boolean readyListValid = true;
-        for (int i = 0; i < readyBefore.length; i++) {
-            if (p.hasSpokenTo(readyBefore[i].getId())
-                    || !world.isNpcSpotted(readyBefore[i].getId())) {
-                readyListValid = false;
-            }
-        }
-        check("ready list contains only spotted, unspoken NPCs",
-                readyListValid);
-        // A fresh visit re-rolls: NPCs can become ready again.
+    }
+    check("ready list contains only spotted, unspoken NPCs",
+            readyListValid);
+    // A fresh visit re-rolls: NPCs can become ready again.
         boolean anyReady = false;
         for (int i = 0; i < 40 && !anyReady; i++) {
             world.rollNpcPresence(1);
@@ -472,11 +483,11 @@ public class BackendIntegrationTest {
             boolean respot = false;
             for (int r = 0; r < 40 && !respot; r++) {
                 world.rollNpcPresence(1);
-                respot = world.isNpcSpotted(5);
+                respot = world.isNpcSpotted(6);
             }
             if (respot) {
                 p.resetSpokenNpcs();
-                world.talkToNpc(p, 5);
+                world.talkToNpc(p, 6);
             } else {
                 break;
             }
@@ -487,12 +498,12 @@ public class BackendIntegrationTest {
         boolean respotFinal = false;
         for (int r = 0; r < 40 && !respotFinal; r++) {
             world.rollNpcPresence(1);
-            respotFinal = world.isNpcSpotted(5);
+            respotFinal = world.isNpcSpotted(6);
         }
         int afterFinal = -1;
         if (respotFinal) {
             int before = world.getQuestCount();
-            String finalTalk = world.talkToNpc(p, 5);
+            String finalTalk = world.talkToNpc(p, 6);
             afterFinal = world.getQuestCount();
             check("exhausted-area talk generates EXACTLY one new quest",
                     afterFinal == before + 1
@@ -597,6 +608,149 @@ public class BackendIntegrationTest {
         String masteryEnding = world.concludeAdventure(luckyHero, fm);
         check("mastery epilogue appended to the ending report",
                 masteryEnding.contains("EPILOGUE:"));
+
+        // --- NEW: failed quest becomes unavailable until re-unlocked ---
+        WorldManager failWorld = new WorldManager(null);
+        seedLikeMain(failWorld);
+        Player failP = (Player) failWorld.findUser("explorer");
+        failWorld.setExplorerLocation(1);
+        // Discover a low-stat-blocking quest and force a failure:
+        // quest 1 needs STR 5; a fresh player has STR 3 + luck 2 so
+        // failures are possible. Discover it directly.
+        failP.discoverQuest(1);
+        // Keep luck at minimum to make failure likely: try repeatedly
+        // until a failure occurs (max 20 tries; each failure re-locks
+        // so re-discover between tries).
+        boolean sawFail = false;
+        String failResult = null;
+        try {
+            for (int i = 0; i < 30 && !sawFail; i++) {
+                failP.discoverQuest(1);
+                failResult = failWorld.attemptQuest(failP,
+                        failWorld.findQuestById(1));
+                if (failResult.contains("QUEST FAILED")) {
+                    sawFail = true;
+                }
+                if (failResult.contains("QUEST COMPLETE")) {
+                    // The attempt succeeded (high roll): stop looping
+                    // - the quest is now completed and re-attempting
+                    // would throw. Use a fresh world for the failure
+                    // scenario instead.
+                    WorldManager retryWorld = new WorldManager(null);
+                    seedLikeMain(retryWorld);
+                    Player retryP = (Player) retryWorld.findUser("explorer");
+                    retryWorld.setExplorerLocation(1);
+                    // Give the player minimum stats so failure is
+                    // guaranteed on the difficulty-5 STR quest.
+                    for (int d = 0; d < 20; d++) {
+                        retryP.drainStrength();
+                        retryP.drainWisdom();
+                        retryP.drainAgility();
+                        retryP.drainLuck();
+                    }
+                    retryP.discoverQuest(1);
+                    failWorld = retryWorld;
+                    failP = retryP;
+                    failResult = retryWorld.attemptQuest(retryP,
+                            retryWorld.findQuestById(1));
+                    if (failResult.contains("QUEST FAILED")) {
+                        sawFail = true;
+                    }
+                }
+            }
+        } catch (GameValidationException gve) {
+            // A completed-quest throw ends the loop; the result so
+            // far is still valid for the checks below.
+        }
+        check("quest failure observed", sawFail);
+        if (sawFail) {
+            check("failed quest is hidden from the board (undiscovered)",
+                    !failP.hasDiscovered(1));
+            check("failure message explains the re-lock",
+                    failResult.contains("LOCKED")
+                    && failResult.contains("talk to a spirit"));
+            // The NPC request in that area was re-enabled: an NPC at
+            // location 1 must be spotted (ready to talk again).
+            NonPlayerCharacter[] readyAfterFail =
+                    failWorld.getReadyNpcs(failP, 1);
+            check("failure re-enables an NPC request in that area",
+                    readyAfterFail.length >= 1);
+            // Spam-retry is impossible: attempting the re-locked
+            // quest throws the not-discovered exception.
+            threw = false;
+            try {
+                failWorld.attemptQuest(failP, failWorld.findQuestById(1));
+            } catch (GameValidationException gve) {
+                threw = true;
+            }
+            check("spam-retry of the failed quest is blocked", threw);
+        }
+
+        // --- NEW: any single location at 0 ecoHealth forces defeat ---
+        WorldManager ecoWorld = new WorldManager(null);
+        seedLikeMain(ecoWorld);
+        Player ecoP = (Player) ecoWorld.findUser("explorer");
+        check("no collapse with healthy locations",
+                ecoWorld.findCollapsedLocation() == null
+                && !ecoWorld.isForcedDefeat(50));
+        ecoWorld.getLocation(2).setEcoHealth(0); // Mistveil collapses
+        Location fallen = ecoWorld.findCollapsedLocation();
+        check("collapsed location detected (Mistveil Peaks)",
+                fallen != null && fallen.getName().equals("Mistveil Peaks"));
+        check("forced defeat triggered by one collapse",
+                ecoWorld.isForcedDefeat(50));
+        String defeatEnding = ecoWorld.concludeAdventure(ecoP, null);
+        check("defeat ending names the fallen location",
+                defeatEnding.contains("Mistveil Peaks")
+                && defeatEnding.contains("ECOLOGICAL COLLAPSE"));
+        check("defeat ending names the DEFEAT trigger",
+                defeatEnding.contains("DEFEAT")
+                && defeatEnding.contains("collapsed to 0 ecoHealth"));
+
+        // --- NEW: pacing tiers in the ending ---
+        check("pacing: SWIFT GUARDIAN at <= 30 turns",
+                world.pacingTitle(20).contains("SWIFT GUARDIAN"));
+        check("pacing: STEADY PROTECTOR at 31-55 turns",
+                world.pacingTitle(45).contains("STEADY PROTECTOR"));
+        check("pacing: ENDURING WARDEN at >= 56 turns",
+                world.pacingTitle(70).contains("ENDURING WARDEN"));
+        // A pacing line appears in a successful (non-defeat) ending.
+        WorldManager paceWorld = new WorldManager(null);
+        seedLikeMain(paceWorld);
+        Player paceP = (Player) paceWorld.findUser("explorer");
+        Location[] paceLocs = paceWorld.listLocations();
+        for (int i = 0; i < paceLocs.length; i++) {
+            paceLocs[i].setEcoHealth(80);
+        }
+        String paceEnding = paceWorld.concludeAdventure(paceP, null);
+        check("pacing title included in a successful ending",
+                paceEnding.contains("PACING:")
+                && (paceEnding.contains("SWIFT GUARDIAN")
+                || paceEnding.contains("STEADY PROTECTOR")
+                || paceEnding.contains("ENDURING WARDEN")));
+
+        // --- NEW: default world has 4 locations and 8 NPCs ---
+        check("default world has 4 locations",
+                ecoWorld.countLocations() == 4);
+        check("default world has 8 NPCs (2 per area)",
+                ecoWorld.countNpcs() == 8);
+        // Exactly 2 NPCs per location.
+        boolean twoPerArea = true;
+        Location[] allLocsNpc = ecoWorld.listLocations();
+        NonPlayerCharacter[] allNpcList = ecoWorld.listNpcs();
+        for (int i = 0; i < allLocsNpc.length; i++) {
+            int count = 0;
+            for (int n = 0; n < allNpcList.length; n++) {
+                if (allNpcList[n].getLocationId() == allLocsNpc[i].getId()) {
+                    count++;
+                }
+            }
+            if (count != 2) {
+                twoPerArea = false;
+            }
+        }
+        check("exactly 2 NPCs assigned to each of the 4 locations",
+                twoPerArea);
 
         // --- persistence round trip with new fields ---
         fm.saveAll(world);
@@ -795,30 +949,37 @@ public class BackendIntegrationTest {
     static void seedLikeMain(WorldManager world) {
         world.addUser(new User("admin", "admin123", "STORYTELLER"));
         world.addUser(new Player("explorer", "pass123"));
-        // All wild regions - no Base Camp / safe zone.
+        // Four wild regions - no Base Camp / safe zone.
         world.addElement(new Location(1, "Banyan Heartland", "Sundaland",
                 "An ancient banyan grove.", "Rainforest", 55));
         world.addElement(new Location(2, "Mistveil Peaks", "Highlands",
                 "Cloud-forest slopes.", "Cloud Forest", 40));
         world.addElement(new Location(3, "Tidewatch Mangroves", "Coastlands",
                 "A tangled mangrove shield.", "Mangrove Wetland", 65));
-        // Two NPCs live at location 1 (multiple requests per area).
-        world.addElement(new NonPlayerCharacter(4, "Nyai Roro Botoh", "Sundaland",
-                "The grove's ancient guardian spirit.", "Banyan Spirit Elder",
-                "Wise, unhurried, speaks in riddles", 1));
-        world.addElement(new NonPlayerCharacter(5, "Si Kancil the Quick", "Sundaland",
-                "A tiny mouse-deer trickster.", "Grove Trickster",
-                "Cheeky, fast-talking, helpful", 1));
-        world.addElement(new NonPlayerCharacter(6, "Lanang the Fogwalker", "Highlands",
-                "A rain-cloaked hermit.", "Cloud Path Guide",
-                "Gruff, practical, secretly sentimental", 2));
-        world.addElement(new NonPlayerCharacter(7, "Ibu Bakau", "Coastlands",
-                "Mangrove grandmother of the tidal folk.", "Mangrove Grandmother",
-                "Warm, watchful, tells long stories", 3));
+        world.addElement(new Location(4, "Emberflow Valley", "Volcanic Lowlands",
+                "A warm valley of black soil.", "Volcanic Meadow", 50));
+        // Two simple-named NPCs per location (8 total).
+        world.addElement(new NonPlayerCharacter(5, "Adam the Wanderer", "Sundaland",
+                "A cheerful drifter.", "Trail Scout", "Friendly, curious", 1));
+        world.addElement(new NonPlayerCharacter(6, "Maya the Herbalist", "Sundaland",
+                "A plant healer.", "Plant Healer", "Gentle, calm", 1));
+        world.addElement(new NonPlayerCharacter(7, "Leo the Ranger", "Highlands",
+                "A mountain ranger.", "Peak Ranger", "Brisk, dutiful", 2));
+        world.addElement(new NonPlayerCharacter(8, "Sara the Scout", "Highlands",
+                "A young scout.", "Cloud Reader", "Sharp, quick", 2));
+        world.addElement(new NonPlayerCharacter(9, "Noah the Tracker", "Coastlands",
+                "A mud-flat tracker.", "Tide Tracker", "Patient, quiet", 3));
+        world.addElement(new NonPlayerCharacter(10, "Ella the Botanist", "Coastlands",
+                "A shore-plant scholar.", "Seed Scholar", "Studious, kind", 3));
+        world.addElement(new NonPlayerCharacter(11, "Owen the Warden", "Volcanic Lowlands",
+                "A valley warden.", "Valley Warden", "Steady, fair", 4));
+        world.addElement(new NonPlayerCharacter(12, "Lily the Guide", "Volcanic Lowlands",
+                "A young guide.", "Firefly Guide", "Bright, energetic", 4));
         world.addQuest(new Quest(1, "Clear the Trail", 1, "STR", 5, 30, 4, 10, false));
         world.addQuest(new Quest(2, "Cross the Rope Line", 1, "AGI", 6, 25, 3, 12, false));
         world.addQuest(new Quest(3, "Read the Fog Signs", 2, "LCK", 7, 35, 4, 15, false));
         world.addQuest(new Quest(4, "Plant New Trees", 3, "STR", 9, 40, 5, 18, false));
+        world.addQuest(new Quest(5, "Test the Hot Springs", 4, "WIS", 6, 30, 4, 12, false));
     }
 
     /**

@@ -74,9 +74,9 @@ public class Main {
 
     /**
      * Populates the world with the default starter content: one
-     * Storyteller account, one demo Explorer, three Locations, three
-     * NPCs, and four quests spanning STR/AGI/LCK (displayed as
-     * Strength/Nature/Wisdom) and easy-to-hard difficulties.
+     * Storyteller account, one demo Explorer, FOUR Locations, TWO
+     * NPCs per location (8 total), and four quests spanning all four
+     * stats (STR/WIS/AGI/LCK) at varied difficulties.
      *
      * @param world the WorldManager to populate
      */
@@ -84,24 +84,33 @@ public class Main {
         world.addUser(new User("admin", "admin123", "STORYTELLER"));
         world.addUser(new Player("explorer", "pass123"));
 
-        // All wild regions - every location is vulnerable to
+        // Four wild regions - every location is vulnerable to
         // eco-degradation (no safe zone; higher challenge).
         world.addElement(new Location(1, "Banyan Heartland", "Sundaland", "An ancient banyan grove whose aerial roots form living bridges; elders say the forest remembers every hand that helped it.", "Rainforest", 55));
         world.addElement(new Location(2, "Mistveil Peaks", "Highlands", "Cloud-forest slopes where fog harvests feed the villages below; orchids bloom only where the moss is left undisturbed.", "Cloud Forest", 40));
         world.addElement(new Location(3, "Tidewatch Mangroves", "Coastlands", "A tangled mangrove shield against storm surges; heron colonies nest in the high branches and fish fry shelter among the roots.", "Mangrove Wetland", 65));
+        world.addElement(new Location(4, "Emberflow Valley", "Volcanic Lowlands", "A warm valley of black soil and hot springs where fig trees grow fast; fireflies light the paths after every rain.", "Volcanic Meadow", 50));
 
-        world.addElement(new NonPlayerCharacter(4, "Nyai Roro Botoh", "Sundaland", "The grove's ancient guardian spirit, said to have taught the first farmers which roots to spare and which vines to follow.", "Banyan Spirit Elder", "Wise, unhurried, speaks in riddles", 1));
-        world.addElement(new NonPlayerCharacter(5, "Si Kancil the Quick", "Sundaland", "A tiny mouse-deer trickster who knows every hidden trail in the grove; he trades secrets for kindness.", "Grove Trickster", "Cheeky, fast-talking, helpful", 1));
-        world.addElement(new NonPlayerCharacter(6, "Lanang the Fogwalker", "Highlands", "A rain-cloaked hermit who maps the fog paths; he once lost a whole season's harvest learning why the moss must stay.", "Cloud Path Guide", "Gruff, practical, secretly sentimental", 2));
-        world.addElement(new NonPlayerCharacter(7, "Ibu Bakau", "Coastlands", "Mangrove grandmother of the tidal folk, keeper of the song that tells when the sea will rise; she plants a seedling for every storm she remembers.", "Mangrove Grandmother", "Warm, watchful, tells long stories", 3));
+        // Two simple-named NPCs in each of the four locations
+        // (8 total).
+        world.addElement(new NonPlayerCharacter(5, "Adam the Wanderer", "Sundaland", "A cheerful drifter who walks the whole grove and notes everything that changes from season to season.", "Trail Scout", "Friendly, curious, chatty", 1));
+        world.addElement(new NonPlayerCharacter(6, "Maya the Herbalist", "Sundaland", "A plant healer who mixes banyan sap and rainwater to treat sick animals and tired travelers.", "Plant Healer", "Gentle, calm, precise", 1));
+        world.addElement(new NonPlayerCharacter(7, "Leo the Ranger", "Highlands", "A mountain ranger who patrols the fog lines and repairs the moss paths after every storm.", "Peak Ranger", "Brisk, dutiful, warm-hearted", 2));
+        world.addElement(new NonPlayerCharacter(8, "Sara the Scout", "Highlands", "A young scout who reads cloud shapes to predict the next storm before it arrives.", "Cloud Reader", "Sharp, quick, optimistic", 2));
+        world.addElement(new NonPlayerCharacter(9, "Noah the Tracker", "Coastlands", "A mud-flat tracker who follows crab trails and heron calls to find where the mangroves need help most.", "Tide Tracker", "Patient, quiet, observant", 3));
+        world.addElement(new NonPlayerCharacter(10, "Ella the Botanist", "Coastlands", "A shore-plant scholar who catalogs every mangrove seedling and nurses the weak ones in her raft garden.", "Seed Scholar", "Studious, kind, meticulous", 3));
+        world.addElement(new NonPlayerCharacter(11, "Owen the Warden", "Volcanic Lowlands", "A valley warden who keeps the hot springs clean and settles disputes between farmers and wildlife.", "Valley Warden", "Steady, fair, protective", 4));
+        world.addElement(new NonPlayerCharacter(12, "Lily the Guide", "Volcanic Lowlands", "A young guide who leads travelers safely along the firefly paths by night.", "Firefly Guide", "Bright, energetic, brave", 4));
 
         // Starting quests with rich rewards; many more are generated
         // dynamically via AI (and procedurally offline) as the
         // explorer talks to spirits and completes quests - the pool
-        // is unlimited. Titles stay short and simple.
+        // is unlimited. Titles stay short and simple. One quest per
+        // stat (STR/AGI/LCK/WIS) at varied difficulties.
         world.addQuest(new Quest(1, "Clear the Trail", 1, "STR", 5, 30, 4, 10, false));
         world.addQuest(new Quest(2, "Cross the Rope Line", 1, "AGI", 6, 25, 3, 12, false));
         world.addQuest(new Quest(3, "Read the Fog Signs", 2, "LCK", 7, 35, 4, 15, false));
         world.addQuest(new Quest(4, "Plant New Trees", 3, "STR", 9, 40, 5, 18, false));
+        world.addQuest(new Quest(5, "Test the Hot Springs", 4, "WIS", 6, 30, 4, 12, false));
     }
 }

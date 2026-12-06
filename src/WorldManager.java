@@ -531,13 +531,46 @@ public class WorldManager {
         } else {
             int energyBefore = player.getEnergy();
             player.takeDamage(quest.getHpPenalty());
+            // ANTI-SPAM-RETRY: a failed quest becomes unavailable
+            // (hidden from the board) until the player speaks to an
+            // NPC in that area again to re-unlock it.
+            player.undiscoverQuest(quest.getQuestId());
+            reenableNpcRequest(player, quest.getLocationId());
             sb.append("  QUEST FAILED! -> Energy -").append(quest.getHpPenalty())
               .append(" (").append(energyBefore).append(" -> ")
               .append(player.getEnergy()).append("/")
-              .append(player.getMaxEnergy()).append(") - rest up and retry!\n");
+              .append(player.getMaxEnergy()).append(").\n");
+            sb.append("  The quest is now LOCKED - talk to a spirit in ")
+              .append(getLocationName(quest.getLocationId()))
+              .append(" to unlock a quest again!\n");
             sb.append("  ").append(narrateQuestOutcome(quest, player, false));
         }
         return sb.toString();
+    }
+
+    /**
+     * Re-enables an NPC quest request in the given area after a
+     * failed quest: finds an NPC in that area, clears its spoken
+     * mark, and re-spots it so its request reappears on the global
+     * board (the player must speak to it again to re-unlock quests).
+     *
+     * @param player     the failing player
+     * @param locationId the quest's area
+     */
+    private void reenableNpcRequest(Player player, int locationId) {
+        NonPlayerCharacter[] all = listNpcs();
+        for (int i = 0; i < all.length; i++) {
+            if (all[i].getLocationId() == locationId) {
+                player.clearSpokenNpc(all[i].getId());
+                if (!isNpcSpotted(all[i].getId())
+                        && spottedCount < spottedNpcIds.length) {
+                    spottedLocIds[spottedCount] = locationId;
+                    spottedNpcIds[spottedCount] = all[i].getId();
+                    spottedCount++;
+                }
+                return; // re-enable one NPC per failure
+            }
+        }
     }
 
     /**
@@ -555,6 +588,36 @@ public class WorldManager {
             }
         }
         return true;
+    }
+
+    /**
+     * Checks whether ANY single location's ecoHealth has reached 0
+     * (ecological collapse of one region). If so, the campaign ends
+     * in instant defeat, naming the fallen location.
+     *
+     * @return the collapsed Location, or null when all regions
+     *         still have ecoHealth > 0
+     */
+    public Location findCollapsedLocation() {
+        for (int i = 0; i < elementCount; i++) {
+            if (elements[i] instanceof Location
+                    && ((Location) elements[i]).getEcoHealth() <= 0) {
+                return (Location) elements[i];
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Returns true when the campaign must end in instant defeat:
+     * any single location collapsed to 0 ecoHealth OR the explorer
+     * hit 0 energy.
+     *
+     * @param energy the explorer's current energy
+     * @return true when a forced defeat ending is required
+     */
+    public boolean isForcedDefeat(int energy) {
+        return energy <= 0 || findCollapsedLocation() != null;
     }
 
     /**
@@ -925,11 +988,15 @@ public class WorldManager {
     private String applyStatDrain(Player player) {
         String[] hazards = { "Rough terrain", "A sudden storm", "Deep fatigue" };
         String hazard = hazards[(int) (Math.random() * hazards.length)];
-        // Agility dodge: 2x AGI + random 0-9; 10+ avoids the drain.
-        int dodgeRoll = player.getAgility() * 2 + (int) (Math.random() * 10);
-        if (dodgeRoll >= 10) {
-            return "HAZARD! " + hazard + " - but your AGILITY let you dodge it! "
-                    + "No stat change.";
+        // Agility dodge (CAPPED): 3% dodge chance per Agility point,
+        // capped at 40% even at max Agility - the player can never
+        // become fully immune to negative stat events.
+        int dodgeChance = Math.min(40, player.getAgility() * 3);
+        boolean dodged = (int) (Math.random() * 100) < dodgeChance;
+        if (dodged) {
+            return "HAZARD! " + hazard + " - but your AGILITY ("
+                    + player.getAgility() + ", " + dodgeChance
+                    + "% dodge, capped 40%) let you avoid it! No stat change.";
         }
         String statName;
         int before;
@@ -1024,14 +1091,23 @@ public class WorldManager {
         Location target = targets[(int) (Math.random() * filled)];
         String hazard = ECO_HAZARDS[(int) (Math.random() * ECO_HAZARDS.length)];
         // Harsh damage: 10-20 per strike (anti-cheese pressure).
-        int damage = 10 + (int) (Math.random() * 11);
+        int rawDamage = 10 + (int) (Math.random() * 11);
+        // WISDOM PASSIVE: -1 damage mitigated per 2 points of
+        // Wisdom, but at least 1 damage always gets through.
+        int mitigation = Math.min(player.getWisdom() / 2,
+                rawDamage - 1);
+        int damage = rawDamage - mitigation;
         int before = target.getEcoHealth();
         target.adjustEcoHealth(-damage);
         int after = target.getEcoHealth();
         StringBuilder sb = new StringBuilder();
         sb.append("ECO ALERT! ").append(hazard).append(' ')
-          .append(target.getName()).append(" -> EcoHealth -").append(damage)
-          .append(" (").append(before).append(" -> ").append(after)
+          .append(target.getName()).append(" -> EcoHealth -").append(rawDamage);
+        if (mitigation > 0) {
+            sb.append(" (Wisdom mitigated -").append(mitigation)
+              .append(" eco damage!)");
+        }
+        sb.append(" (").append(before).append(" -> ").append(after)
           .append("/100, ").append(target.getHealthBand()).append(").");
         if (before > 0 && after == 0) {
             sb.append(" This place is in real trouble!");
@@ -1878,7 +1954,10 @@ public class WorldManager {
                 player.getStrength(), player.getWisdom(),
                 player.getAgility(), player.getLuck()));
         report.append(String.format("  Ending trigger: %s%n",
-                player.getEnergy() <= 0
+                findCollapsedLocation() != null
+                        ? "DEFEAT (" + findCollapsedLocation().getName()
+                        + " collapsed to 0 ecoHealth)"
+                        : player.getEnergy() <= 0
                         ? "COLLAPSE (energy reached 0)"
                         : "VOLUNTARY (player concluded the expedition)"));
 
@@ -1889,8 +1968,14 @@ public class WorldManager {
         // Stats-based heroic variant: a dominant stat >= 8 appends a
         // Stat Mastery Epilogue to the ending.
         String masteryEpilogue = statMasteryEpilogue(player);
+        // Speed / pacing tier (Swift Guardian / Steady Protector /
+        // Enduring Warden) - included for successful campaigns.
+        Location collapsedLoc = findCollapsedLocation();
+        boolean defeated = collapsedLoc != null || player.getHp() <= 0;
+        String pacing = defeated ? null : pacingTitle(player.getTurnCount());
         String fullEndingTitle = endingTier
-                + (masteryEpilogue == null ? "" : "\n  " + masteryEpilogue);
+                + (masteryEpilogue == null ? "" : "\n  " + masteryEpilogue)
+                + (pacing == null ? "" : "\n  " + pacing);
         report.append("\n--- ENDING TIER ---\n");
         report.append("  ").append(fullEndingTitle).append('\n');
 
@@ -1960,6 +2045,15 @@ public class WorldManager {
      */
     private String determineDynamicEndingTier(int locCount, int thrivingCount,
             int criticalCount, int energy) {
+        // Instant defeat: a single region collapsed to 0 ecoHealth -
+        // name the fallen location.
+        Location collapsed = findCollapsedLocation();
+        if (collapsed != null) {
+            return "TIER: ECOLOGICAL COLLAPSE (DEFEAT) - " + collapsed.getName()
+                    + " fell to 0 ecoHealth and the wilds could not hold on. "
+                    + "The campaign ends in failure - but a new guardian can "
+                    + "try again.";
+        }
         if (locCount == 0) {
             return "TIER: QUIET TRAIL - An empty world; nothing was saved, "
                     + "nothing was lost.";
@@ -1998,6 +2092,31 @@ public class WorldManager {
         return "TIER: FRAGILE BALANCE (CRITICAL EDGE) - Most regions are "
                 + "critical and the rest wobble. The wilds are one bad "
                 + "season from collapse.";
+    }
+
+    /**
+     * Returns the Speed / Pacing title for the campaign ending based
+     * on the explorer's total turn count:
+     * <ul>
+     *   <li>Fast Victory (<= 30 turns): Swift Guardian</li>
+     *   <li>Medium Victory (31-55 turns): Steady Protector</li>
+     *   <li>Slow Victory (>= 56 turns): Enduring Warden</li>
+     * </ul>
+     *
+     * @param turnCount the explorer's total turn count
+     * @return the pacing title line
+     */
+    public String pacingTitle(int turnCount) {
+        if (turnCount <= 30) {
+            return "PACING: SWIFT GUARDIAN - Fast Victory! The wilds were "
+                    + "healed in " + turnCount + " turns (30 or fewer).";
+        }
+        if (turnCount <= 55) {
+            return "PACING: STEADY PROTECTOR - Medium Victory. The wilds "
+                    + "were healed over " + turnCount + " steady turns.";
+        }
+        return "PACING: ENDURING WARDEN - Slow Victory. The wilds took "
+                + turnCount + " long turns, but the guardian never gave up.";
     }
 
     /**
@@ -2106,7 +2225,10 @@ public class WorldManager {
                 }
             }
         }
-        if (energy <= 0 || (locCount > 0 && critical >= locCount
+        // A single collapsed region (0 ecoHealth) forces the
+        // collapse ending.
+        if (energy <= 0 || findCollapsedLocation() != null
+                || (locCount > 0 && critical >= locCount
                 - (locCount > 2 ? 1 : 0) && thriving == 0 && critical > 0)) {
             return 3; // Ecological Collapse
         }

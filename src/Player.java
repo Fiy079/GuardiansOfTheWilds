@@ -277,6 +277,47 @@ public class Player extends User {
     }
 
     /**
+     * Hides a quest from this player's board again (used when a
+     * quest attempt FAILS): the quest becomes unavailable until the
+     * player speaks to an NPC once more to re-unlock it, preventing
+     * spam-retries. Plain-array left-shift removal.
+     *
+     * @param questId the quest id to forget
+     */
+    public void undiscoverQuest(int questId) {
+        for (int i = 0; i < discoveredCount; i++) {
+            if (discoveredQuests[i] == questId) {
+                // Shift the remaining ids left over the removed slot.
+                for (int j = i; j < discoveredCount - 1; j++) {
+                    discoveredQuests[j] = discoveredQuests[j + 1];
+                }
+                discoveredCount--;
+                return;
+            }
+        }
+    }
+
+    /**
+     * Clears the spoken mark for ONE NPC (used when a quest attempt
+     * fails, so that area's NPC request is re-enabled and the player
+     * can talk again to re-unlock the quest). Does NOT change other
+     * NPCs' spoken state.
+     *
+     * @param npcId the NPC element id to re-enable
+     */
+    public void clearSpokenNpc(int npcId) {
+        for (int i = 0; i < spokenCount; i++) {
+            if (spokenNpcIds[i] == npcId) {
+                for (int j = i; j < spokenCount - 1; j++) {
+                    spokenNpcIds[j] = spokenNpcIds[j + 1];
+                }
+                spokenCount--;
+                return;
+            }
+        }
+    }
+
+    /**
      * Records that this player has spoken to an NPC during the
      * current visit. Duplicate ids are ignored.
      *
