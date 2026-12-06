@@ -1,87 +1,122 @@
 # Guardians of the Wilds: Eco-Quest RPG
 
-A console-based (text-only) eco-folklore RPG aligned with **UN SDG 4 (Quality
+A **Java Swing GUI** eco-folklore RPG aligned with **UN SDG 4 (Quality
 Education)**, **SDG 13 (Climate Action)**, and **SDG 15 (Life on Land)**.
 
 You play an **Explorer** travelling a living world of Locations, folklore
-NPCs, and stat-check quests. Succeeding at quests heals each Location's
-`ecoHealth` - the real victory condition. A **Storyteller** (admin) builds
-the world and can ask the built-in AI helper for quest ideas. Every AI
-narration has an offline fallback, so the game is **100% playable without
-an internet connection or API key**.
+NPCs, and stat-check quests. Talking to NPCs reveals quests; succeeding at
+them heals each Location's `ecoHealth` - the real victory condition. A
+**Storyteller** (admin) builds the world and can ask the built-in **ILMU AI**
+helper for quest ideas and narration. Every AI call has an offline fallback,
+so the game is **100% playable without internet or an API key**.
 
-Built with plain Java SE only: **no Collections framework (no ArrayList,
-HashMap, ...), no external libraries (no Gson/Jackson), no database.**
-All state lives in fixed-size plain arrays with manual counters and is
+Built with **pure Java SE**: no external libraries, no database, no
+collections framework. All state lives in fixed-size **plain arrays**
 persisted to pipe-delimited `.txt` files.
 
 ---
 
-## 1. Project layout
+## 1. Architecture: Swing frontend + pure-Java backend
+
+```
+┌──────────────────────────────────────────────────────────────┐
+│  FRONTEND (UI only, no game rules)                           │
+│  GameUI.java ── login, explorer dashboard, storyteller       │
+│                 dashboard, ending dialog, action buttons     │
+│  SceneArtPanel.java ── intro/ending scenes (PNG or           │
+│                 Graphics2D-illustrated fallback)             │
+│  Main.java ── boots backend, launches GUI on the EDT via     │
+│                 SwingUtilities.invokeLater                   │
+└──────────────┬───────────────────────────────────────────────┘
+               │ method calls only (SwingWorker → EDT callbacks)
+┌──────────────▼───────────────────────────────────────────────┐
+│  BACKEND (zero Swing/AWT imports - fully UI-independent)     │
+│  WorldManager.java ── User[20], WorldElement[100], Quest[50] │
+│                 plain arrays + userCount/elementCount/       │
+│                 questCount counters; CRUD with manual        │
+│                 for-loops and left-shift deletion; quest     │
+│                 attempts, turn events, eco-degradation,      │
+│                 training, endings                            │
+│  FileManager.java ── users.txt / lore.txt / quests.txt       │
+│                 load+save, report exporters                  │
+│  AIHelper.java ── HttpURLConnection chat completions;        │
+│                 hand-built JSON, indexOf/substring parsing;  │
+│                 config.txt; ai_log.txt                       │
+│  User→Player, WorldElement→Location/NonPlayerCharacter,      │
+│  Quest, GameValidationException, AIServiceException          │
+└──────────────────────────────────────────────────────────────┘
+```
+
+Key design rules:
+- **WorldManager knows nothing about Swing.** The GUI calls backend
+  methods (all validation, RNG, AI narration, and state changes
+  happen there) and only *renders* the returned text.
+- Long actions (AI calls) run on a **SwingWorker thread**; results
+  and UI updates post back to the **Event Dispatch Thread**, so the
+  GUI never freezes. `GameValidationException` is caught per action
+  and shown as a friendly dialog - invalid input never crashes.
+- The backend is still **instantly testable headless** (see
+  `test/BackendIntegrationTest.java` - 18 checks covering every
+  GUI-called method).
+
+## 2. Project layout
 
 ```
 GuardiansOfTheWilds/
 ├── README.md
-├── run.sh                 # compile + run helper (Git Bash / Linux / macOS)
-├── run.bat                # compile + run helper (Windows cmd)
-├── src/
-│   ├── Main.java                 # entry point, seeding, load/save
-│   ├── MenuUI.java               # login + Storyteller + Explorer menus
-│   ├── User.java                 # base account (STORYTELLER/EXPLORER)
-│   ├── Player.java               # EXPLORER with HP/STR/AGI/LCK/turns
-│   ├── WorldElement.java         # abstract lore parent
-│   ├── Location.java             # WorldElement + biome + ecoHealth
-│   ├── NonPlayerCharacter.java   # WorldElement + role/personality/home
-│   ├── Quest.java                # stat-check quest
-│   ├── WorldManager.java         # arrays, CRUD, gameplay engine
-│   ├── FileManager.java          # .txt load/save + report exports
-│   ├── AIHelper.java             # manual-JSON HTTP AI client
-│   └── AIServiceException.java   # checked AI failure exception
-├── config.txt             # optional: AI service settings (see section 5)
-└── data/                  # created on first run
-    ├── users.txt
-    ├── lore.txt
-    ├── quests.txt
+├── run.bat / run.sh            # compile + launch helpers
+├── src/                        # the 16 shipped source files
+│   ├── Main.java               # entry point, seeds first-run world
+│   ├── GameUI.java             # Swing GUI (all screens)
+│   ├── SceneArtPanel.java      # illustrated scenes + PNG loader
+│   ├── WorldManager.java       # game engine (plain arrays)
+│   ├── FileManager.java        # .txt persistence + reports
+│   ├── AIHelper.java           # ILMU AI HTTP client
+│   ├── AIServiceException.java # checked AI failure
+│   ├── GameValidationException.java  # checked invalid-action
+│   ├── User.java / Player.java # accounts; Player: energy/XP/level
+│   ├── WorldElement.java / Location.java / NonPlayerCharacter.java
+│   └── Quest.java
+├── test/                       # dev-only harnesses (not compiled by run.bat)
+│   ├── BackendIntegrationTest.java
+│   └── GuiComponentTest.java
+├── config.txt                  # optional: API_KEY / API_URL / MODEL
+├── assets/                     # optional: intro.png, ending_good.png,
+│                               #   ending_bad.png (Graphics2D
+│                               #   fallback renders if missing)
+└── data/                       # created on first run
+    ├── users.txt  lore.txt  quests.txt
     ├── world_impact_report.txt
     └── campaign_ending_report.txt
 ```
 
-## 2. How to compile and run
+## 3. How to run
 
-Requires JDK 11+ (uses `new String(..., StandardCharsets)`); tested on
-JDK 25.
+Requires JDK 11+ (tested on JDK 25).
 
-**Windows (cmd):**
-```
-run.bat
-```
+**Windows:** double-click `run.bat` (or run it in cmd).
+**Git Bash / Linux / macOS:** `./run.sh`
 or manually:
 ```
-javac -d out src/*.java
+javac -encoding UTF-8 -d out src/*.java
 java -cp out Main
 ```
-**Git Bash / Linux / macOS:**
-```
-./run.sh
-```
+Launch from the project root (file paths are relative). The window
+closing automatically saves the world.
 
-The game runs from the project root (file paths are relative), so always
-launch with the project folder as the working directory.
+## 4. Default accounts (created on first run)
 
-## 3. Default accounts (created on first run)
+| Username   | Password   | Role                  |
+|------------|------------|-----------------------|
+| `admin`    | `admin123` | STORYTELLER (admin)   |
+| `explorer` | `pass123`  | EXPLORER (player)     |
 
-| Username  | Password | Role       |
-|-----------|----------|------------|
-| `admin`   | `admin123` | STORYTELLER (admin) |
-| `explorer`| `pass123`  | EXPLORER (player)   |
+New Explorer accounts can be registered from the login screen.
 
-New Explorer accounts can also be registered from the login menu.
+## 5. .txt file formats
 
-## 4. .txt file formats
-
-All data files live in `data/` and use `|` (pipe) as the field delimiter.
-Empty lines are skipped; unknown lines produce a warning but never crash
-the loader. `#` comment lines are allowed only in `config.txt`.
+All fields are `|`-delimited; empty lines are skipped; unknown lines
+warn but never crash the loader.
 
 ### data/users.txt
 
@@ -89,138 +124,127 @@ Storyteller (3 fields):
 ```
 username|password|STORYTELLER
 ```
-Explorer / Player (8 fields - the longer line is what marks a Player):
+Explorer / Player (11 fields - the length marks a Player):
 ```
-username|password|EXPLORER|hp|strength|agility|luck|turnCount
+username|password|EXPLORER|energy|str|nat|wis|turns|xp|level|discoveredQuestIds
 ```
-Example:
-```
-admin|admin123|STORYTELLER
-explorer|pass123|EXPLORER|100|3|3|2|0
-```
+`discoveredQuestIds` is a comma-separated list of quest ids learned
+from NPCs (e.g. `1,2`). Older 9-field lines still load (xp/level
+default to 0/1).
 
 ### data/lore.txt
 
-One world element per line, **prefixed for polymorphism**: `LOC|` for
-Locations, `NPC|` for NonPlayerCharacters. Ids are reassigned
-sequentially (1..N) by the program after every load/save.
-
-Location (7 fields):
+Polymorphic via prefixes (this is what makes mixed
+Location/NPC loading work):
 ```
 LOC|id|name|region|description|biome|ecoHealth
-```
-NonPlayerCharacter (8 fields):
-```
 NPC|id|name|region|description|roleTitle|personality|locationId
 ```
-Example:
-```
-LOC|1|Banyan Heartland|Sundaland|An ancient banyan grove...|Rainforest|55
-NPC|4|Nyai Roro Botoh|Sundaland|The grove's ancient guardian...|Banyan Spirit Elder|Wise, unhurried, speaks in riddles|1
-```
+Ids are re-assigned sequentially (1..N) after every load/save.
 
 ### data/quests.txt
 
 ```
-questId|title|locationId|requiredStat|difficulty|ecoReward|hpPenalty|isCompleted
+questId|title|locationId|requiredStat|difficulty|ecoReward|xpReward|hpPenalty|isCompleted
 ```
-`requiredStat` is `STR`, `AGI`, or `LCK` (anything else normalises to
-`STR`); `difficulty` is clamped to 1-12; `isCompleted` is `true`/`false`.
-Example:
-```
-1|Clear the Landslide Trail|1|STR|5|20|10|false
-```
+`requiredStat` is `STR`, `AGI` (displayed as **Nature**), or `LCK`
+(displayed as **Wisdom**); difficulty is clamped 1-12; `isCompleted`
+is `true`/`false`. Older 8-field lines still load (xpReward = 2).
 
-### Generated reports (read-only exports)
+### Generated reports
 
-- `data/world_impact_report.txt` - Storyteller menu option 6: every
-  location's ecoHealth and band, all NPCs, all quests, and world summary
-  statistics.
-- `data/campaign_ending_report.txt` - written when an adventure is
-  concluded (manually, or automatically when HP hits 0 / all quests are
-  completed): quest summary, average ecoHealth, Ending Tier, and the AI
-  (or offline) concluding paragraph.
+- `data/world_impact_report.txt` - Storyteller "Export World Impact
+  Report": all locations with ecoHealth bands, NPCs, quests, and
+  world summary statistics.
+- `data/campaign_ending_report.txt` - written on Conclude Adventure:
+  quest summary, average ecoHealth, Ending Tier, and the AI (or
+  offline) concluding paragraph.
 
 ### ai_log.txt (project root)
 
-Append-only log written by AIHelper: every prompt/reply pair with a
-timestamp, one block per call. Log failures never interrupt gameplay.
+Append-only log of every AI prompt/reply pair with timestamps.
 
-## 5. config.txt - AI setup (optional)
+## 6. config.txt - ILMU AI setup (optional)
 
-Create `config.txt` in the project root to enable AI narration. The file
-is **not** created automatically; without it the game runs fully offline
-with hand-written fallback narration.
+Without `config.txt` the game runs fully offline with hand-written
+fallback narration. With it:
 
 ```
 # Guardians of the Wilds AI configuration
 API_KEY=your-api-key-here
-API_URL=https://api.openai.com/v1/chat/completions
-MODEL=gpt-4o-mini
+API_URL=https://api.ilmu.ai/v1/chat/completions
+MODEL=ilmu-glm-5.3-flash
 ```
 
-| Key      | Meaning                                                        | Default if omitted |
-|----------|----------------------------------------------------------------|--------------------|
-| `API_KEY`| Bearer token for the endpoint. **Required** - an empty key disables AI. | none (offline) |
-| `API_URL`| Chat-completions endpoint URL (OpenAI-compatible)              | `https://api.openai.com/v1/chat/completions` |
-| `MODEL`  | Model name sent in the request body                            | `gpt-4o-mini`     |
+| Key       | Meaning                              | Default |
+|-----------|--------------------------------------|---------|
+| `API_KEY` | Bearer token (**required** for AI)  | none (offline) |
+| `API_URL` | Chat-completions endpoint           | OpenAI-compatible default |
+| `MODEL`   | Model name in the request body      | `gpt-4o-mini` |
 
-Behaviour when AI is unavailable (missing `config.txt`, empty/invalid
-key, network failure, non-2xx HTTP): `AIHelper` throws the checked
-`AIServiceException`, every call site catches it, prints a clear
-`[AI offline]` notice, and shows the offline fallback narration.
-No game feature is ever blocked by the AI being down.
+Failure handling (missing file, empty key, network error, non-2xx
+HTTP): `AIHelper` throws the checked `AIServiceException`, every
+call site catches it, the login screen badge shows **ILMU AI:
+OFFLINE**, and fallback narration takes over. No feature is blocked
+by the AI being down.
 
-## 6. Gameplay rules
+## 7. Gameplay rules
 
-**Stats.** New Explorers: 100 HP, STR 3, AGI 3, LCK 2. Each stat caps
-at 10; HP caps at 100.
+**Stats.** New Explorers: Energy 100, Strength 3, Nature 3, Wisdom 2
+(each capped at 10). XP: each quest grants XP; every 3 XP = one
+level-up (+5 max energy, +10 energy heal).
 
-**Turn events.** After every player action (explore, quest attempt,
-rest, training) a turn event fires: 30% environmental hazard (a luck
-mini-check; failing costs 5-15 HP), 30% nature blessing (+5-15 HP),
-40% calm travel (nothing happens).
+**Quest discovery (storyline).** Quests only appear in your quest
+list after you **talk to the NPC spirits** at the quest's location -
+they reveal the task and which stat it tests.
 
-**Quest attempt.** Roll = base stat (the quest's required stat) + a
-random luck bonus (0..LCK). Success when roll >= difficulty. Success
-marks the quest complete and heals the location's ecoHealth by the
-quest's ecoReward; failure costs the player the quest's hpPenalty.
+**Quest attempt.** Roll = base stat + random wisdom bonus (0..WIS).
+Success needs roll >= difficulty. Success heals the location, grants
+XP; failure costs energy.
 
-**Training.** Costs 15 HP, requires HP > 15, randomly raises STR, AGI,
-or LCK by +1 (up to cap 10). Then a turn event fires.
+**Per-turn eco-degradation.** After EVERY explorer action, a 32%
+chance that a hazard (illegal logging, drought, pollution spill,
+wildfire, poachers, flash flood) strikes a RANDOM location for 5-15
+ecoHealth damage (clamped at 0), logged as an `ECO ALERT` in the
+event log with optional AI narration. Also: 30% nature blessing
+(+energy), 38% calm travel.
 
-**Resting.** +25 HP, only at Locations with ecoHealth >= 60 - heal the
-land and it shelters you.
+**Training.** Costs 15 energy, randomly raises STR/NAT/WIS by +1
+(up to cap 10), with a **20% failure chance** (exhaustion, storm,
+distraction) - a failure grants nothing but still advances the turn
+(and its degradation check).
 
-**Ending tiers.** At conclusion the game blends quest completion ratio
-and average world ecoHealth (plus a penalty if the Explorer fell):
-Guardian of the Grove >= 85, Wild Warden >= 65, Steady Sapling >= 45,
-Wandering Seed >= 25, Quiet Trail below that; 0 HP is always
-"Fading Footprints". The ending report is exported to
-`data/campaign_ending_report.txt`.
+**Resting.** +25 energy, only at Locations with ecoHealth >= 60.
 
-**Automatic conclusion.** The adventure concludes automatically when HP
-reaches 0 or when every quest in the world is completed (also checked at
-login).
+**Ending tiers.** Blended from quest completion + average world
+ecoHealth (with an HP=0 override): Guardian of the Grove >= 85,
+Wild Warden >= 65, Steady Sapling >= 45, Wandering Seed >= 25,
+Quiet Trail below, and Fading Footprints when the explorer falls.
+The ending screen shows the good or bad illustrated scene based on
+average ecoHealth >= 50.
 
-## 7. Technical notes (constraint compliance)
+## 8. Technical compliance notes
 
 - **Plain arrays only.** `User[20]`, `WorldElement[100]`, `Quest[50]`
-  in `WorldManager`, with `userCount` / `elementCount` / `questCount`.
-  All search/add/update/delete is done with manual `for` loops;
-  deletion shifts the array left and re-indexes ids. No
-  `java.util.Collection` types anywhere.
-- **No external libraries.** JSON request strings are built with
-  `StringBuilder` and the assistant reply is parsed with
-  `indexOf()`/`substring()` (see `AIHelper`). HTTP uses
+  in `WorldManager` (+ small scratch arrays like `discoveredQuests`
+  in `Player`), with manual counters; search/add/update/delete via
+  manual `for` loops; deletion shifts slots left and re-indexes ids.
+  No `java.util` collection types anywhere in the shipped sources.
+- **No external libraries.** JSON is hand-built with `StringBuilder`
+  and parsed with `indexOf()`/`substring()`; HTTP via
   `java.net.HttpURLConnection`.
-- **Safe console input.** One `Scanner` reading `nextLine()` only; all
-  numbers are parsed inside try-catch loops that re-prompt instead of
-  crashing (`MenuUI.readInt`).
-- **Text persistence.** Everything loads from / saves to pipe-delimited
-  `.txt` files via `FileManager`; reports export to `.txt`.
+- **Text persistence.** All state loads from / saves to
+  pipe-delimited `.txt` files; both reports export to `.txt`.
+- **Custom exceptions.** `AIServiceException` (AI failures) and
+  `GameValidationException` (invalid actions), both caught at the
+  GUI layer and shown as friendly dialogs.
+- **Swing GUI on the EDT.** `Main` uses
+  `SwingUtilities.invokeLater`; AI/network work runs on
+  `SwingWorker` background threads.
+- **Zero-dependency art.** `SceneArtPanel` paints full eco-fantasy
+  landscapes with `Graphics2D` (seeded, deterministic) whenever the
+  optional `assets/*.png` files are absent.
 
-UN SDG alignment: quest healing and hazard events teach SDG 13/15
-dynamics, NPC folklore and educational lore text serve SDG 4, and the
-World Impact Report doubles as a classroom-ready summary of what the
-class built and healed.
+UN SDG alignment: eco-degradation and quest healing teach SDG 13/15
+dynamics, NPC folklore and educational lore serve SDG 4, and the
+World Impact Report doubles as a classroom-ready summary.

@@ -189,7 +189,13 @@ public class AIHelper {
         sb.append("{\"model\":\"");
         sb.append(escape(model));
         sb.append("\",\"messages\":[{\"role\":\"system\",\"content\":\"");
-        sb.append(escape("You are the narrator of an eco-quest RPG aligned with UN SDGs 13 and 15. Write vivid, wholesome, concise narration."));
+        sb.append(escape("You narrate an eco-quest RPG. STYLE RULES (strict): "
+                + "keep every reply SHORT and punchy - 1 to 2 crisp sentences. "
+                + "Use fun, energetic, plain everyday English. State clear "
+                + "outcomes with concrete numbers when given (e.g. 'EcoHealth "
+                + "jumped +8!'). STRICTLY FORBIDDEN: poetry, riddles, metaphors, "
+                + "archaic or fancy words, long descriptions. Players should "
+                + "always instantly understand what happened and what to do next."));
         sb.append("\"},{\"role\":\"user\",\"content\":\"");
         sb.append(escape(prompt));
         sb.append("\"}]}");

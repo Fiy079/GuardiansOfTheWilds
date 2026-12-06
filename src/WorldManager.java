@@ -30,12 +30,15 @@ public class WorldManager {
     private final WorldElement[] elements = new WorldElement[100];
     private int elementCount = 0;
 
-    /** All stat-check quests. */
-    private final Quest[] quests = new Quest[50];
+    /** All stat-check quests. Grows automatically (plain-array copy)
+     *  when full, so quests are truly unlimited. */
+    private Quest[] quests = new Quest[50];
     private int questCount = 0;
 
-    /** Chance weights for the turn event dice. */
-    private static final int HAZARD_CHANCE = 30;   // percent
+    /** Growth increment when the quest array needs to expand. */
+    private static final int QUEST_ARRAY_GROWTH = 25;
+
+    /** Chance weight for the nature-blessing turn event (percent). */
     private static final int BLESSING_CHANCE = 30; // percent
 
     /** Reference used for AI narration (may be null in offline mode). */
@@ -380,18 +383,34 @@ public class WorldManager {
     // ------------------------------------------------------------------
 
     /**
-     * Adds a quest to the array.
+     * Adds a quest to the array. When the plain array is full it is
+     * expanded by copying into a larger plain array (Arrays.copyOf -
+     * no Collections), so quests remain unlimited.
      *
      * @param quest the quest to add
-     * @return true if added
+     * @return true if added (always, thanks to auto-growth)
      */
     public boolean addQuest(Quest quest) {
-        if (quest == null || questCount >= quests.length) {
+        if (quest == null) {
             return false;
+        }
+        if (questCount >= quests.length) {
+            quests = java.util.Arrays.copyOf(quests,
+                    quests.length + QUEST_ARRAY_GROWTH);
         }
         quests[questCount] = quest;
         questCount++;
         return true;
+    }
+
+    /**
+     * Returns the current capacity of the quest array (grows on
+     * demand). Used by tests to verify unlimited-quest expansion.
+     *
+     * @return the array capacity
+     */
+    public int getQuestCapacity() {
+        return quests.length;
     }
 
     /**
@@ -411,19 +430,32 @@ public class WorldManager {
 
     /**
      * Attempts a stat-check quest for a player. The effective roll is
-     * the player's base stat plus a random luck bonus (0 up to LCK,
-     * roughly half the luck stat on average); success requires the
-     * roll to meet or beat the difficulty. Success heals the
-     * location's ecoHealth and marks the quest complete; failure
-     * damages the player's HP.
+     * the player's base stat plus a random luck bonus (0 up to WIS);
+     * success requires the roll to meet or beat the difficulty.
+     * Success heals the location's ecoHealth, grants XP (with
+     * level-ups), and marks the quest complete; failure drains the
+     * player's energy. The quest must be discovered first.
      *
      * @param player the attempting player
      * @param quest  the quest being attempted
      * @return a human-readable multi-line outcome summary
+     * @throws GameValidationException if the quest is unknown,
+     *                                 already completed, or not yet
+     *                                 discovered by this player
      */
-    public String attemptQuest(Player player, Quest quest) {
-        if (player == null || quest == null || quest.isCompleted()) {
-            return "  That quest cannot be attempted.";
+    public String attemptQuest(Player player, Quest quest)
+            throws GameValidationException {
+        if (player == null || quest == null) {
+            throw new GameValidationException("That quest does not exist.");
+        }
+        if (quest.isCompleted()) {
+            throw new GameValidationException(
+                    "Quest '" + quest.getTitle() + "' is already completed.");
+        }
+        if (!player.hasDiscovered(quest.getQuestId())) {
+            throw new GameValidationException(
+                    "You have not learned about this quest yet. Talk to the NPC spirits "
+                    + "at its location first.");
         }
         Location loc = getLocation(quest.getLocationId());
 
@@ -432,9 +464,13 @@ public class WorldManager {
             base = player.getAgility();
         } else if ("LCK".equals(quest.getRequiredStat())) {
             base = player.getLuck();
+        } else if ("WIS".equals(quest.getRequiredStat())) {
+            base = player.getWisdom();
         } else {
             base = player.getStrength();
         }
+        // LUCK BONUS: every quest attempt rolls a random bonus of
+        // 0..Luck - a lucky adventurer swings above their base stat.
         int luckBonus = (int) (Math.random() * (player.getLuck() + 1));
         int roll = base + luckBonus;
         boolean success = roll >= quest.getDifficulty();
@@ -447,20 +483,40 @@ public class WorldManager {
 
         if (success) {
             quest.setCompleted(true);
+            int ecoBefore = loc == null ? 0 : loc.getEcoHealth();
+            int levels = player.gainXp(quest.getXpReward());
+            // STAT BOOST reward: completing a quest permanently
+            // raises the stat it tested by +1 (capped at 10).
+            String statBoostText = boostQuestStat(player, quest.getRequiredStat());
             if (loc != null) {
                 loc.adjustEcoHealth(quest.getEcoReward());
-                sb.append("  SUCCESS! The wilds breathe easier: ")
-                  .append(loc.getName()).append(" gains +").append(quest.getEcoReward())
-                  .append(" ecoHealth (now ").append(loc.getEcoHealth()).append("/100).\n");
+                sb.append("  QUEST COMPLETE! ").append(loc.getName())
+                  .append(" -> EcoHealth +").append(quest.getEcoReward())
+                  .append(" (").append(ecoBefore).append(" -> ")
+                  .append(loc.getEcoHealth()).append("/100)!\n");
             } else {
-                sb.append("  SUCCESS! The quest is complete.\n");
+                sb.append("  QUEST COMPLETE! Great job!\n");
             }
-            sb.append("  Narration: ").append(narrateQuestOutcome(quest, player, true));
+            sb.append("  XP +").append(quest.getXpReward());
+            if (statBoostText != null) {
+                sb.append(statBoostText);
+            }
+            if (levels > 0) {
+                sb.append(" - LEVEL UP! Now level ").append(player.getLevel()).append("!");
+            }
+            sb.append('\n');
+            sb.append("  ").append(narrateQuestOutcome(quest, player, true));
+            // Fresh adventures: completing a quest often spawns a
+            // brand-new AI-generated quest somewhere in the world.
+            sb.append(spawnGeneratedQuest(player));
         } else {
+            int energyBefore = player.getEnergy();
             player.takeDamage(quest.getHpPenalty());
-            sb.append("  FAILURE! You lose ").append(quest.getHpPenalty())
-              .append(" HP (now ").append(player.getHp()).append("/100).\n");
-            sb.append("  Narration: ").append(narrateQuestOutcome(quest, player, false));
+            sb.append("  QUEST FAILED! -> Energy -").append(quest.getHpPenalty())
+              .append(" (").append(energyBefore).append(" -> ")
+              .append(player.getEnergy()).append("/")
+              .append(player.getMaxEnergy()).append(") - rest up and retry!\n");
+            sb.append("  ").append(narrateQuestOutcome(quest, player, false));
         }
         return sb.toString();
     }
@@ -482,17 +538,221 @@ public class WorldManager {
         return true;
     }
 
+    /**
+     * Chance that completing a quest or talking to an NPC spawns a
+     * brand-new AI-generated quest (keeps the world stocked and
+     * quests truly unlimited).
+     */
+    private static final int QUEST_SPAWN_CHANCE = 60; // percent
+
+    /**
+     * Permanently raises the stat a completed quest tested by +1
+     * (capped at the stat cap of 10) as an extra quest reward.
+     *
+     * @param player the completing player
+     * @param stat   "STR", "AGI", "LCK", or "WIS"
+     * @return a change-summary text like " | Strength +1 (now 4)",
+     *         or null when already at the cap
+     */
+    private String boostQuestStat(Player player, String stat) {
+        String statName;
+        int code;
+        if ("AGI".equals(stat)) {
+            statName = "Agility";
+            code = Player.BOOST_AGI;
+        } else if ("LCK".equals(stat)) {
+            statName = "Luck";
+            code = Player.BOOST_LCK;
+        } else if ("WIS".equals(stat)) {
+            statName = "Wisdom";
+            code = Player.BOOST_WIS;
+        } else {
+            statName = "Strength";
+            code = Player.BOOST_STR;
+        }
+        int after = player.boostStat(code);
+        if (after < 0) {
+            return null; // already at the cap
+        }
+        return " | " + statName + " +1 (now " + after + ")";
+    }
+
+    /**
+     * Rolls the quest-spawn chance and, on success, generates a
+     * brand-new quest via ILMU AI (or the procedural fallback when
+     * offline) and adds it to the world. Returns the announcement
+     * line for the event log, or "" when no quest spawned.
+     *
+     * @param player the player whose progress scales the difficulty
+     * @return the log line, or ""
+     */
+    private String spawnGeneratedQuest(Player player) {
+        if ((int) (Math.random() * 100) >= QUEST_SPAWN_CHANCE) {
+            return "";
+        }
+        Quest fresh = generateNewQuest(player);
+        if (fresh == null || !addQuest(fresh)) {
+            return "";
+        }
+        return "\n  * NEW QUEST APPEARED! #" + fresh.getQuestId() + ": '"
+                + fresh.getTitle() + "' at "
+                + getLocationName(fresh.getLocationId())
+                + " (tests " + fresh.statDisplayName()
+                + ", difficulty " + fresh.getDifficulty() + ", +"
+                + fresh.getEcoReward() + " eco, +" + fresh.getXpReward()
+                + " XP). Talk to the spirits there to unlock it!";
+    }
+
+    /**
+     * Generates a brand-new quest for the world. With AI online the
+     * title comes from ILMU AI (piped straight into the quest); the
+     * stat, difficulty, and rich rewards are rolled procedurally so
+     * gameplay stays balanced. Offline, everything is procedural.
+     * Rewards are generous: eco 20-40, XP 3-5 (quests feel rewarding).
+     *
+     * @param player the player whose level scales the difficulty
+     * @return the new quest, or null when the world has no locations
+     */
+    public Quest generateNewQuest(Player player) {
+        Location[] locs = listLocations();
+        if (locs.length == 0) {
+            return null;
+        }
+        Location target = locs[(int) (Math.random() * locs.length)];
+        // Procedural core: stat, difficulty, rich rewards.
+        String[] stats = { "STR", "AGI", "LCK", "WIS" };
+        String stat = stats[(int) (Math.random() * stats.length)];
+        // Difficulty scales gently with the player (4-9 band, +level
+        // nudged, clamped 1-12) so quests stay attemptable.
+        int difficulty = Math.max(1, Math.min(12,
+                3 + (int) (Math.random() * 5) + player.getLevel()));
+        int ecoReward = 20 + (int) (Math.random() * 21); // 20-40
+        int xpReward = 3 + (int) (Math.random() * 3);    // 3-5
+        int hpPenalty = 8 + (int) (Math.random() * 9);   // 8-16
+        // AI title when online; procedural template otherwise.
+        String title = askAIOrFallback(
+                "Invent ONE short quest title (max 6 words, plain English, "
+                + "no quotes) for an eco-quest RPG set in '" + target.getName()
+                + "' (" + target.getBiome() + " biome, ecoHealth "
+                + target.getEcoHealth() + "/100). Lore: "
+                + target.getDescription() + " Answer with the title ONLY.",
+                proceduralQuestTitle(target, stat));
+        // Sanitise: one line, strip quotes, cap length.
+        title = sanitiseQuestTitle(title);
+        return new Quest(nextQuestId(), title, target.getId(), stat,
+                difficulty, ecoReward, xpReward, hpPenalty, false);
+    }
+
+    /**
+     * Returns the next free quest id (highest id + 1).
+     *
+     * @return the next quest id
+     */
+    private int nextQuestId() {
+        int max = 0;
+        for (int i = 0; i < questCount; i++) {
+            if (quests[i] != null && quests[i].getQuestId() > max) {
+                max = quests[i].getQuestId();
+            }
+        }
+        return max + 1;
+    }
+
+    /**
+     * Builds a procedural quest title from location lore (the
+     * offline fallback for AI quest generation).
+     *
+     * @param loc  the quest's location
+     * @param stat the tested stat code
+     * @return a template title
+     */
+    private String proceduralQuestTitle(Location loc, String stat) {
+        String[] verbs = { "Protect", "Restore", "Clean", "Replant", "Rescue",
+                "Guard", "Heal", "Renew" };
+        String verb = verbs[(int) (Math.random() * verbs.length)];
+        String object = loc.getBiome();
+        return verb + " the " + object + " of " + loc.getName();
+    }
+
+    /**
+     * Cleans an AI-produced quest title: first line only, quotes
+     * stripped, trimmed, capped at 60 characters.
+     *
+     * @param raw the raw AI reply
+     * @return the sanitised title
+     */
+    private String sanitiseQuestTitle(String raw) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return "A New Task in the Wilds";
+        }
+        String t = raw.trim();
+        int nl = t.indexOf('\n');
+        if (nl >= 0) {
+            t = t.substring(0, nl).trim();
+        }
+        t = t.replace("\"", "").replace("'", "").trim();
+        if (t.length() > 60) {
+            t = t.substring(0, 60);
+        }
+        if (t.isEmpty()) {
+            return "A New Task in the Wilds";
+        }
+        return t;
+    }
+
+    /**
+     * CAMPS at the current location: a quick field camp that
+     * recovers a SMALL amount of energy (+18) anywhere - no
+     * ecoHealth requirement - followed by the turn event. Used by
+     * the GUI's CAMP action card.
+     *
+     * @param player the camping player
+     * @return the outcome text for the event log
+     * @throws GameValidationException when energy is already full
+     */
+    public String campAtLocation(Player player)
+            throws GameValidationException {
+        if (player.getEnergy() >= player.getMaxEnergy()) {
+            throw new GameValidationException(
+                    "Your energy is already full - no need to camp.");
+        }
+        int energyBefore = player.getEnergy();
+        player.rest(CAMP_ENERGY_RECOVERY);
+        return "Quick camp at your current spot -> Energy +"
+                + CAMP_ENERGY_RECOVERY + " (" + energyBefore + " -> "
+                + player.getEnergy() + "/" + player.getMaxEnergy() + ")\n"
+                + triggerTurnEvent(player);
+    }
+
+    /** Energy recovered by the quick CAMP action (+18). */
+    public static final int CAMP_ENERGY_RECOVERY = 18;
+
+    /** Energy recovered by the full REST action (was +25, now +40). */
+    public static final int REST_ENERGY_RECOVERY = 40;
+
     // ------------------------------------------------------------------
     // Turn events
     // ------------------------------------------------------------------
 
     /**
-     * Runs the post-action turn event: 30% environmental hazard
-     * (mini-check/damage), 30% nature blessing (+HP), 40% calm
-     * travel. Also advances the player's turn counter.
+     * Runs the post-action turn event (called after EVERY Explorer
+     * action: travel, training, quest attempt, rest, talk). Every
+     * region is vulnerable - there is no safe zone. The event mix:
+     * <ul>
+     *   <li>32% chance an environmental hazard (illegal logging,
+     *       drought, pollution spill, wildfire...) strikes a RANDOM
+     *       location and lowers its ecoHealth, clamped at 0.</li>
+     *   <li>15% chance a personal hazard (rough terrain, sudden
+     *       storm, fatigue) drains one random stat by 1, clamped at
+     *       minimum 1. High Agility can soften the blow.</li>
+     *   <li>30% blessing (+energy for the player).</li>
+     *   <li>23% calm travel (nothing happens).</li>
+     * </ul>
+     * Also advances the player's turn counter. Every outcome is
+     * reported in the ultra-clear before -> after change format.
      *
      * @param player the acting player
-     * @return the turn event outcome text
+     * @return the turn event outcome text (for the event log)
      */
     public String triggerTurnEvent(Player player) {
         if (player == null) {
@@ -501,32 +761,150 @@ public class WorldManager {
         player.incrementTurn();
         int roll = (int) (Math.random() * 100);
         StringBuilder sb = new StringBuilder();
-        if (roll < HAZARD_CHANCE) {
-            // Environmental hazard: a luck mini-check decides severity.
-            int check = player.getLuck() + (int) (Math.random() * 6);
-            if (check >= 6) {
-                sb.append("  [Turn ").append(player.getTurnCount())
-                  .append("] A sudden storm floods the trail - but your instincts ")
-                  .append("keep you safe. (Hazard weathered, no damage)");
-            } else {
-                int damage = 5 + (int) (Math.random() * 11); // 5-15
-                player.takeDamage(damage);
-                sb.append("  [Turn ").append(player.getTurnCount())
-                  .append("] Environmental hazard! Smoke on the horizon and unstable ")
-                  .append("ground take their toll: -").append(damage)
-                  .append(" HP (now ").append(player.getHp()).append("/100).");
-            }
-        } else if (roll < HAZARD_CHANCE + BLESSING_CHANCE) {
+        sb.append("  [Turn ").append(player.getTurnCount()).append("] ");
+        if (roll < ECO_DEGRADE_CHANCE) {
+            sb.append(applyEcoDegradation(player));
+        } else if (roll < ECO_DEGRADE_CHANCE + STAT_DRAIN_CHANCE) {
+            sb.append(applyStatDrain(player));
+        } else if (roll < ECO_DEGRADE_CHANCE + STAT_DRAIN_CHANCE
+                + BLESSING_CHANCE) {
             int heal = 5 + (int) (Math.random() * 11); // 5-15
             player.rest(heal);
-            sb.append("  [Turn ").append(player.getTurnCount())
-              .append("] Nature's blessing: a clear spring and birdsong restore ")
-              .append("your spirit: +").append(heal).append(" HP (now ")
-              .append(player.getHp()).append("/100).");
+            sb.append("BLESSING! +").append(heal).append(" energy (")
+              .append(player.getEnergy()).append("/")
+              .append(player.getMaxEnergy()).append(").");
         } else {
-            sb.append("  [Turn ").append(player.getTurnCount())
-              .append("] Calm travel: the path is quiet, the canopy hums softly. Nothing happens.");
+            sb.append("Calm travel. Nothing happens.");
         }
+        return sb.toString();
+    }
+
+    /** Chance (percent) per turn of an eco-degradation event.
+     *  Raised back to 30% for higher difficulty. */
+    private static final int ECO_DEGRADE_CHANCE = 30;
+
+    /** Chance (percent) per turn of a personal stat-drain hazard. */
+    private static final int STAT_DRAIN_CHANCE = 15;
+
+    /**
+     * Applies a personal hazard (rough terrain, sudden storm,
+     * fatigue) that drains one random stat by 1, clamped at minimum
+     * 1. High Agility gives a dodge chance to avoid the drain
+     * entirely. Returns a change-summary log line.
+     *
+     * @param player the affected player
+     * @return the change summary text
+     */
+    private String applyStatDrain(Player player) {
+        String[] hazards = { "Rough terrain", "A sudden storm", "Deep fatigue" };
+        String hazard = hazards[(int) (Math.random() * hazards.length)];
+        // Agility dodge: 2x AGI + random 0-9; 10+ avoids the drain.
+        int dodgeRoll = player.getAgility() * 2 + (int) (Math.random() * 10);
+        if (dodgeRoll >= 10) {
+            return "HAZARD! " + hazard + " - but your AGILITY let you dodge it! "
+                    + "No stat change.";
+        }
+        String statName;
+        int before;
+        int after;
+        // Pick a random stat; re-roll if already at the floor of 1.
+        while (true) {
+            int pick = (int) (Math.random() * 4);
+            if (pick == 0 && player.getStrength() > 1) {
+                before = player.getStrength();
+                player.drainStrength();
+                after = player.getStrength();
+                statName = "Strength";
+                break;
+            }
+            if (pick == 1 && player.getWisdom() > 1) {
+                before = player.getWisdom();
+                player.drainWisdom();
+                after = player.getWisdom();
+                statName = "Wisdom";
+                break;
+            }
+            if (pick == 2 && player.getAgility() > 1) {
+                before = player.getAgility();
+                player.drainAgility();
+                after = player.getAgility();
+                statName = "Agility";
+                break;
+            }
+            if (pick == 3 && player.getLuck() > 1) {
+                before = player.getLuck();
+                player.drainLuck();
+                after = player.getLuck();
+                statName = "Luck";
+                break;
+            }
+            if (player.getStrength() <= 1 && player.getWisdom() <= 1
+                    && player.getAgility() <= 1 && player.getLuck() <= 1) {
+                return "HAZARD! " + hazard + " - but all your stats are "
+                        + "already at the floor (1). No stat change.";
+            }
+        }
+        return "HAZARD! " + hazard + " -> " + statName + " -1 ("
+                + before + " -> " + after + ").";
+    }
+
+    /**
+     * Names of the random eco-degradation hazards.
+     */
+    private static final String[] ECO_HAZARDS = {
+        "Illegal logging creeps into", "A long drought withers",
+        "A pollution spill poisons", "A wildfire threatens",
+        "Poachers disturb", "A flash flood erodes"
+    };
+
+    /**
+     * Applies an eco-degradation event to a random location (all
+     * regions are vulnerable - no safe zones): picks a hazard,
+     * rolls 5-15 damage, clamps ecoHealth at 0, and returns a
+     * change-summary log line.
+     *
+     * @param player the acting player (for narration context)
+     * @return the event description for the event log
+     */
+    private String applyEcoDegradation(Player player) {
+        // Collect location indices into a scratch array (plain
+        // array, no Collections).
+        int locCount = countLocations();
+        if (locCount == 0) {
+            return "The winds carry warnings, but there is no land here.";
+        }
+        Location[] targets = new Location[locCount];
+        int filled = 0;
+        for (int i = 0; i < elementCount && filled < locCount; i++) {
+            if (elements[i] instanceof Location) {
+                targets[filled] = (Location) elements[i];
+                filled++;
+            }
+        }
+        Location target = targets[(int) (Math.random() * filled)];
+        String hazard = ECO_HAZARDS[(int) (Math.random() * ECO_HAZARDS.length)];
+        // Gentler damage: 3-9 (down from 5-15) for balanced play.
+        int damage = 3 + (int) (Math.random() * 7);
+        int before = target.getEcoHealth();
+        target.adjustEcoHealth(-damage);
+        int after = target.getEcoHealth();
+        StringBuilder sb = new StringBuilder();
+        sb.append("ECO ALERT! ").append(hazard).append(' ')
+          .append(target.getName()).append(" -> EcoHealth -").append(damage)
+          .append(" (").append(before).append(" -> ").append(after)
+          .append("/100, ").append(target.getHealthBand()).append(").");
+        if (before > 0 && after == 0) {
+            sb.append(" This place is in real trouble!");
+        }
+        // Optional AI narration for the hazard: one short punchy line.
+        String prompt = "Narrate this environmental hazard in exactly 1 SHORT "
+                + "punchy sentence of plain, direct English (no poetry, no "
+                + "riddles, no metaphors). Hazard: " + hazard.toLowerCase()
+                + " hit the place '" + target.getName() + "' ("
+                + target.getBiome() + " biome). Its ecoHealth dropped from "
+                + before + " to " + after + " out of 100.";
+        String fallback = " The land just took a hit - help it fast!";
+        sb.append(askAIOrFallback(prompt, fallback));
         return sb.toString();
     }
 
@@ -575,19 +953,45 @@ public class WorldManager {
                 + "/100).";
         String outcome = success
                 ? "The attempt SUCCEEDED and the location's ecoHealth rose by " + quest.getEcoReward() + "."
-                : "The attempt FAILED and the adventurer lost " + quest.getHpPenalty() + " HP.";
-        String prompt = "Narrate the outcome of this eco-quest attempt in 3-4 short, "
-                + "simple sentences (easy English, no difficult words). "
+                : "The attempt FAILED and the adventurer lost " + quest.getHpPenalty() + " energy.";
+        String prompt = "Narrate the outcome of this eco-quest attempt in 1-2 SHORT "
+                + "punchy sentences of plain, direct English (no poetry, no riddles, "
+                + "no metaphors - just what the player did and what changed). "
                 + worldContext + " " + outcome
                 + " The adventurer is " + player.getUsername()
-                + " (STR " + player.getStrength() + ", AGI " + player.getAgility()
-                + ", LCK " + player.getLuck() + ").";
+                + " (Strength " + player.getStrength() + ", Wisdom "
+                + player.getWisdom() + ", Agility " + player.getAgility()
+                + ", Luck " + player.getLuck() + ").";
         String fallback = success
-                ? "You finish the task with tired hands, and the land looks better already - "
-                + "cleaner water and more birdsong."
-                : "The task is too hard this time. You get hurt, but you learn "
-                + "what the wilds still need.";
+                ? "You " + shortQuestVerb(quest) + " - " + (loc == null ? "the land"
+                : loc.getName()) + " EcoHealth jumped +" + quest.getEcoReward() + "!"
+                : "The task beat you this time. You lost " + quest.getHpPenalty()
+                + " energy - heal up and try again!";
         return askAIOrFallback(prompt, fallback);
+    }
+
+    /**
+     * Returns a short, concrete action phrase for a quest title so
+     * success narrations stay punchy ("You cleared the trail...").
+     *
+     * @param quest the quest
+     * @return a short verb phrase
+     */
+    private String shortQuestVerb(Quest quest) {
+        String title = quest.getTitle().toLowerCase();
+        if (title.startsWith("clear")) {
+            return "cleared the blockage";
+        }
+        if (title.startsWith("plant")) {
+            return "planted new saplings";
+        }
+        if (title.startsWith("read")) {
+            return "read the signs right";
+        }
+        if (title.startsWith("swing") || title.startsWith("cross")) {
+            return "made the crossing";
+        }
+        return "got the job done";
     }
 
     /**
@@ -599,20 +1003,21 @@ public class WorldManager {
      */
     public String getNpcHint(NonPlayerCharacter npc, Player player) {
         Location loc = getLocation(npc.getLocationId());
-        // Talking to an NPC reveals every open quest at their home
-        // location, so the player learns exactly what to do next.
+        // Hints reference (but never DISCOVER) the first open quest
+        // at the NPC's location - quest unlocking happens exactly
+        // once per conversation in talkToNpc (1 NPC = 1 quest).
         Quest openQuest = null;
-        for (int i = 0; i < questCount; i++) {
+        for (int i = 0; i < questCount && openQuest == null; i++) {
             if (quests[i] != null && !quests[i].isCompleted()
-                    && quests[i].getLocationId() == npc.getLocationId()) {
-                player.discoverQuest(quests[i].getQuestId());
-                if (openQuest == null) {
-                    openQuest = quests[i];
-                }
+                    && quests[i].getLocationId() == npc.getLocationId()
+                    && !player.hasDiscovered(quests[i].getQuestId())) {
+                openQuest = quests[i];
             }
         }
-        String prompt = "Speak in character as a folklore spirit in an eco-quest RPG. "
-                + "Use 2-3 short, simple sentences (easy English). "
+        String prompt = "Speak in character as a spirit in an eco-quest RPG. "
+                + "Use 1-2 SHORT punchy sentences of plain, direct English "
+                + "(strictly NO poetry, NO riddles, NO archaic words, NO metaphors - "
+                + "say plainly what the task is and what stat it needs). "
                 + "You are '" + npc.getName() + "', the " + npc.getRoleTitle()
                 + " (personality: " + npc.getPersonality() + "), guardian of '"
                 + (loc == null ? "your home" : loc.getName())
@@ -623,25 +1028,26 @@ public class WorldManager {
                 : "There is an open quest here: '" + openQuest.getTitle()
                 + "' testing " + openQuest.getRequiredStat()
                 + " at difficulty " + openQuest.getDifficulty() + ". ")
-                + "Give the adventurer " + player.getUsername()
-                + " one short in-character hint about healing this land.";
-        String fallback = "The " + npc.getRoleTitle() + " looks at you and says: \""
+                + "Tell the adventurer " + player.getUsername()
+                + " exactly what to do next.";
+        String fallback = "The " + npc.getRoleTitle() + " says: \""
                 + (openQuest == null
-                ? "The land is quiet for now, little one. Rest, and listen to the wind.\""
-                : "You want to help? Good. We need someone to '"
-                + openQuest.getTitle() + "' here. It will test your "
+                ? "All quiet here right now. Come back if things look bad.\""
+                : "Glad you're here! We need someone to '"
+                + openQuest.getTitle() + "'. It runs on "
                 + statLongName(openQuest.getRequiredStat())
-                + ". Try it when you feel ready.\"")
+                + " - give it a shot when you're ready.\"")
                 + "\"";
         return askAIOrFallback(prompt, fallback);
     }
 
     /**
      * Returns the plain-English name of a stat code, for simpler
-     * narration text.
+     * narration text. STR -> strength, AGI -> agility, LCK -> luck,
+     * WIS -> wisdom.
      *
-     * @param stat "STR", "AGI", or "LCK"
-     * @return "strength", "agility", or "luck"
+     * @param stat "STR", "AGI", "LCK", or "WIS"
+     * @return the lowercase stat name
      */
     public String statLongName(String stat) {
         if ("AGI".equals(stat)) {
@@ -650,7 +1056,473 @@ public class WorldManager {
         if ("LCK".equals(stat)) {
             return "luck";
         }
+        if ("WIS".equals(stat)) {
+            return "wisdom";
+        }
         return "strength";
+    }
+
+    /**
+     * Returns the GUI display name of a stat code: STR -> Strength,
+     * AGI -> Agility, LCK -> Luck, WIS -> Wisdom.
+     *
+     * @param stat "STR", "AGI", "LCK", or "WIS"
+     * @return the display stat name
+     */
+    public String statDisplayName(String stat) {
+        if ("AGI".equals(stat)) {
+            return "Agility";
+        }
+        if ("LCK".equals(stat)) {
+            return "Luck";
+        }
+        if ("WIS".equals(stat)) {
+            return "Wisdom";
+        }
+        return "Strength";
+    }
+
+    /**
+     * Returns the id of the first wild location - the spawn point
+     * for new Explorers (every region is vulnerable; there is no
+     * safe zone).
+     *
+     * @return the first location id, or 0 when the world is empty
+     */
+    public int getFirstSpawnLocationId() {
+        Location[] locs = listLocations();
+        if (locs.length == 0) {
+            return 0;
+        }
+        return locs[0].getId();
+    }
+
+    /**
+     * RESTS the player at a location (+25 energy) after validating
+     * that the location exists and is healthy enough (ecoHealth
+     * >= 60). All regions follow the standard resting rule - there
+     * is no safe zone. Also fires the per-turn event. Used by the
+     * GUI.
+     *
+     * @param player     the resting player
+     * @param locationId the chosen location id
+     * @return the outcome text for the event log
+     * @throws GameValidationException when the location is unknown or
+     *                                 too wounded to rest at
+     */
+    /** The location the explorer currently stands at (0 = none).
+     *  Set by the GUI on travel; REST is restricted to exactly this
+     *  location. */
+    private int explorerLocationId = 0;
+
+    /**
+     * Sets the explorer's current location id (called by the GUI
+     * whenever the explorer travels). REST is only possible at
+     * exactly this location.
+     *
+     * @param locationId the new location id (0 = nowhere)
+     */
+    public void setExplorerLocation(int locationId) {
+        this.explorerLocationId = locationId;
+    }
+
+    /**
+     * Returns the explorer's current location id (0 = nowhere).
+     *
+     * @return the current location id
+     */
+    public int getExplorerLocation() {
+        return explorerLocationId;
+    }
+
+    /**
+     * RESTS at the explorer's CURRENT location only (+40 energy,
+     * full recovery). The location must be exactly where the player
+     * stands AND healthy enough (ecoHealth >= 60); otherwise a
+     * GameValidationException guides the player. CAMP is the weaker
+     * anywhere-alternative.
+     *
+     * @param player     the resting player
+     * @param locationId the location to rest at (must equal the
+     *                   explorer's current location)
+     * @return the outcome text for the event log
+     * @throws GameValidationException when resting elsewhere or at a
+     *                                 wounded location
+     */
+    public String restAtLocation(Player player, int locationId)
+            throws GameValidationException {
+        Location loc = getLocation(locationId);
+        if (loc == null) {
+            throw new GameValidationException("There is no location with id "
+                    + locationId + ".");
+        }
+        if (locationId != explorerLocationId) {
+            throw new GameValidationException("You can only REST where you "
+                    + "stand! You are currently at "
+                    + (explorerLocationId == 0 ? "nowhere"
+                    : getLocationName(explorerLocationId))
+                    + " - travel to " + loc.getName() + " first (or CAMP "
+                    + "where you are).");
+        }
+        if (!loc.canRest()) {
+            throw new GameValidationException(loc.getName()
+                    + " is too wounded to shelter you (needs ecoHealth >= 60, it has "
+                    + loc.getEcoHealth() + "). Heal it with quests first - "
+                    + "or CAMP for a small boost.");
+        }
+        int energyBefore = player.getEnergy();
+        player.rest(REST_ENERGY_RECOVERY);
+        return "Rest at " + loc.getName()
+                + " -> Energy +" + REST_ENERGY_RECOVERY + " ("
+                + energyBefore + " -> "
+                + player.getEnergy() + "/" + player.getMaxEnergy() + ")\n"
+                + triggerTurnEvent(player);
+    }
+
+    /**
+     * TRAINS a random stat for the player (with the 20% failure
+     * chance built into Player.trainRandomStat) and fires the
+     * per-turn event. Used by the GUI.
+     *
+     * @param player the training player
+     * @return the outcome text for the event log
+     * @throws GameValidationException when the player is too tired to
+     *                                 train (energy <= 15)
+     */
+    public String trainStat(Player player) throws GameValidationException {
+        String result = player.trainRandomStat();
+        if (result == null) {
+            if (player.getEnergy() <= Player.TRAIN_ENERGY_MIN) {
+                throw new GameValidationException(
+                        "You are too exhausted to train (energy must be above "
+                        + Player.TRAIN_ENERGY_MIN + "). Rest at a healthy location first.");
+            }
+            throw new GameValidationException("All your stats are already at the cap of "
+                    + Player.STAT_CAP + " - nothing left to train.");
+        }
+        String narration = narrateTraining(player, result);
+        return result + "\n  " + narration + "\n"
+                + triggerTurnEvent(player);
+    }
+
+    /**
+     * Talks to an NPC: reveals EXACTLY ONE quest for that single
+     * conversation (1 NPC = 1 quest, never several), returns the
+     * in-character hint, and fires the per-turn event. If the NPC's
+     * area has multiple open quests, only the first undiscovered one
+     * is unlocked by this conversation; the remaining quests wait
+     * for other conversations. When the NPC's area has no open
+     * undiscovered quests left, talking generates ONE brand-new
+     * quest (AI or procedural) and hands it over. The NPC is marked
+     * as spoken so it cannot be talked to again this visit.
+     *
+     * @param player the talking player
+     * @param npcId  the NPC element id
+     * @return the hint plus the single quest announcement
+     * @throws GameValidationException when the NPC does not exist,
+     *                                 is unspotted, or was already
+     *                                 spoken to this visit
+     */
+    public String talkToNpc(Player player, int npcId)
+            throws GameValidationException {
+        WorldElement element = findElementById(npcId);
+        if (!(element instanceof NonPlayerCharacter)) {
+            throw new GameValidationException("There is no NPC with id " + npcId + ".");
+        }
+        NonPlayerCharacter npc = (NonPlayerCharacter) element;
+        if (!isNpcSpotted(npcId)) {
+            throw new GameValidationException(npc.getName()
+                    + " is not around right now. Explore again later.");
+        }
+        if (player.hasSpokenTo(npcId)) {
+            throw new GameValidationException("You already spoke with "
+                    + npc.getName() + " during this visit.");
+        }
+        // Mark spoken + resolve the board entry FIRST so this NPC
+        // can never hand out a second quest this visit.
+        player.markNpcSpoken(npcId);
+        resolveSighting(npcId);
+        String hint = getNpcHint(npc, player);
+        StringBuilder sb = new StringBuilder();
+        sb.append(npc.getName()).append(" the ").append(npc.getRoleTitle())
+          .append(" says:\n  ").append(hint).append('\n');
+        // Find the SINGLE first open, undiscovered quest at this
+        // NPC's location - one conversation unlocks one quest.
+        Quest handOver = null;
+        for (int i = 0; i < questCount && handOver == null; i++) {
+            Quest q = quests[i];
+            if (q != null && !q.isCompleted()
+                    && q.getLocationId() == npc.getLocationId()
+                    && !player.hasDiscovered(q.getQuestId())) {
+                handOver = q;
+            }
+        }
+        if (handOver == null) {
+            // No undiscovered quests left at this location: generate
+            // exactly ONE fresh quest for this conversation.
+            handOver = generateNewQuest(player);
+            if (handOver != null) {
+                // Anchor the new quest to the NPC's area so the gift
+                // makes sense, then add it to the world.
+                Quest relocated = new Quest(nextQuestId(),
+                        handOver.getTitle(), npc.getLocationId(),
+                        handOver.getRequiredStat(), handOver.getDifficulty(),
+                        handOver.getEcoReward(), handOver.getXpReward(),
+                        handOver.getHpPenalty(), false);
+                addQuest(relocated);
+                handOver = relocated;
+            }
+        }
+        if (handOver != null) {
+            player.discoverQuest(handOver.getQuestId());
+            sb.append("  * QUEST LEARNED! You can now attempt:\n");
+            sb.append("      Quest #").append(handOver.getQuestId()).append(": ")
+              .append(handOver.getTitle()).append(" (tests ")
+              .append(handOver.statDisplayName()).append(")\n");
+        } else {
+            sb.append("  (No new tasks to learn here.)\n");
+        }
+        sb.append(triggerTurnEvent(player));
+        return sb.toString();
+    }
+
+    /**
+     * Chance (percent) that any given NPC is spotted at its home
+     * location during a visit ("maybe an NPC is there, maybe not").
+     */
+    private static final int NPC_SPOT_CHANCE = 65;
+
+    /**
+     * Per-location spotted-NPC lists (parallel plain arrays: ids of
+     * location/NPC pairs). A sighting persists in the global board
+     * until the player speaks to that NPC, so requests remain
+     * visible from ANY area. Multiple NPCs (and their quests) can
+     * be listed for the same location at once.
+     */
+    private final int[] spottedLocIds = new int[60];
+    private final int[] spottedNpcIds = new int[60];
+    private int spottedCount = 0;
+
+    /**
+     * Rolls the presence check for every NPC assigned to the given
+     * location. Each resident NPC has a 65% chance to be spotted
+     * this visit. Sightings ACCUMULATE: a resident already on the
+     * board (spotted on an earlier visit, still unspoken) stays
+     * listed even if this visit's roll misses - requests never
+     * flicker off the board. Sightings for OTHER locations are
+     * always kept so requests stay visible from anywhere. Called
+     * when an Explorer travels to a location.
+     *
+     * @param locationId the just-visited location id
+     * @return plain array of the NPCs newly spotted THIS visit (may be empty)
+     */
+    public NonPlayerCharacter[] rollNpcPresence(int locationId) {
+        NonPlayerCharacter[] all = listNpcs();
+        int residents = 0;
+        for (int i = 0; i < all.length; i++) {
+            if (all[i].getLocationId() == locationId) {
+                residents++;
+            }
+        }
+        NonPlayerCharacter[] result = new NonPlayerCharacter[residents];
+        int filled = 0;
+        for (int i = 0; i < all.length; i++) {
+            if (all[i].getLocationId() == locationId
+                    && !isNpcSpotted(all[i].getId())
+                    && (int) (Math.random() * 100) < NPC_SPOT_CHANCE
+                    && spottedCount < spottedNpcIds.length) {
+                spottedLocIds[spottedCount] = locationId;
+                spottedNpcIds[spottedCount] = all[i].getId();
+                spottedCount++;
+                result[filled] = all[i];
+                filled++;
+            }
+        }
+        return java.util.Arrays.copyOf(result, filled);
+    }
+
+    /**
+     * Returns true if the NPC has an active (unspoken) sighting on
+     * the global board, from any location.
+     *
+     * @param npcId the NPC element id
+     * @return true if its location was visited and the NPC was spotted
+     */
+    public boolean isNpcSpotted(int npcId) {
+        for (int i = 0; i < spottedCount; i++) {
+            if (spottedNpcIds[i] == npcId) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Removes an NPC's sighting from the global board - called when
+     * the player speaks to that NPC, so its request entry is
+     * resolved and disappears from everywhere.
+     *
+     * @param npcId the NPC element id
+     */
+    public void resolveSighting(int npcId) {
+        int kept = 0;
+        for (int i = 0; i < spottedCount; i++) {
+            if (spottedNpcIds[i] != npcId) {
+                spottedLocIds[kept] = spottedLocIds[i];
+                spottedNpcIds[kept] = spottedNpcIds[i];
+                kept++;
+            }
+        }
+        spottedCount = kept;
+    }
+
+    /**
+     * Returns the NPCs with active, unspoken sightings at the given
+     * location - the "ready to talk" list for the SPEAK gating and
+     * the global quest request board. Multiple NPCs can be ready in
+     * the same location at once.
+     *
+     * @param player     the visiting player
+     * @param locationId the location id
+     * @return plain array of unspoken spotted NPCs (may be empty)
+     */
+    public NonPlayerCharacter[] getReadyNpcs(Player player, int locationId) {
+        NonPlayerCharacter[] all = listNpcs();
+        int ready = 0;
+        for (int i = 0; i < all.length; i++) {
+            if (all[i].getLocationId() == locationId
+                    && isNpcSpotted(all[i].getId())
+                    && !player.hasSpokenTo(all[i].getId())) {
+                ready++;
+            }
+        }
+        NonPlayerCharacter[] result = new NonPlayerCharacter[ready];
+        int filled = 0;
+        for (int i = 0; i < all.length; i++) {
+            if (all[i].getLocationId() == locationId
+                    && isNpcSpotted(all[i].getId())
+                    && !player.hasSpokenTo(all[i].getId())) {
+                result[filled] = all[i];
+                filled++;
+            }
+        }
+        return result;
+    }
+
+    /**
+     * Returns ALL active quest-request board entries across the
+     * entire map: every spotted, unspoken NPC that has at least one
+     * open (completed-or-not) quest at its location OR that simply
+     * wants to talk. Visible from ANY area so the player always
+     * knows which area to travel to next. Entries are returned as
+     * plain arrays of locations and NPCs (parallel indices).
+     *
+     * @param player the player whose spoken NPCs are excluded
+     * @param locsOut  output array filled with the entry locations
+     * @param npcsOut  output array filled with the entry NPCs
+     * @return the number of entries written into the parallel arrays
+     */
+    public int getQuestRequestBoard(Player player, Location[] locsOut,
+            NonPlayerCharacter[] npcsOut) {
+        int entries = 0;
+        NonPlayerCharacter[] all = listNpcs();
+        for (int i = 0; i < all.length && entries < locsOut.length; i++) {
+            NonPlayerCharacter npc = all[i];
+            if (!isNpcSpotted(npc.getId()) || player.hasSpokenTo(npc.getId())) {
+                continue;
+            }
+            npcsOut[entries] = npc;
+            locsOut[entries] = getLocation(npc.getLocationId());
+            entries++;
+        }
+        return entries;
+    }
+
+    /**
+     * Returns a plain array of all locations (freshly filled, size
+     * exactly countLocations) for the GUI tables and maps.
+     *
+     * @return a Location[] snapshot
+     */
+    public Location[] listLocations() {
+        Location[] result = new Location[countLocations()];
+        int filled = 0;
+        for (int i = 0; i < elementCount && filled < result.length; i++) {
+            if (elements[i] instanceof Location) {
+                result[filled] = (Location) elements[i];
+                filled++;
+            }
+        }
+        return result;
+    }
+
+    /**
+     * Returns a plain array of all NPCs (freshly filled) for the GUI
+     * tables.
+     *
+     * @return a NonPlayerCharacter[] snapshot
+     */
+    public NonPlayerCharacter[] listNpcs() {
+        NonPlayerCharacter[] result = new NonPlayerCharacter[countNpcs()];
+        int filled = 0;
+        for (int i = 0; i < elementCount && filled < result.length; i++) {
+            if (elements[i] instanceof NonPlayerCharacter) {
+                result[filled] = (NonPlayerCharacter) elements[i];
+                filled++;
+            }
+        }
+        return result;
+    }
+
+    /**
+     * Returns a plain array of all quests (freshly filled) for the
+     * GUI tables.
+     *
+     * @return a Quest[] snapshot
+     */
+    public Quest[] listQuests() {
+        Quest[] result = new Quest[questCount];
+        for (int i = 0; i < questCount; i++) {
+            result[i] = quests[i];
+        }
+        return result;
+    }
+
+    /**
+     * Returns the average ecoHealth across all locations (0 when the
+     * world has no locations).
+     *
+     * @return the average ecoHealth
+     */
+    public double getAverageEcoHealth() {
+        int locCount = countLocations();
+        if (locCount == 0) {
+            return 0.0;
+        }
+        long sum = 0;
+        for (int i = 0; i < elementCount; i++) {
+            if (elements[i] instanceof Location) {
+                sum += ((Location) elements[i]).getEcoHealth();
+            }
+        }
+        return (double) sum / locCount;
+    }
+
+    /**
+     * Returns a compact world summary for the GUI status bar.
+     *
+     * @return "X locations | Y NPCs | Z quests (D done) | avg ecoHealth A/100"
+     */
+    public String getWorldSummary() {
+        int done = 0;
+        for (int i = 0; i < questCount; i++) {
+            if (quests[i] != null && quests[i].isCompleted()) {
+                done++;
+            }
+        }
+        return countLocations() + " locations | " + countNpcs() + " NPCs | "
+                + questCount + " quests (" + done + " done) | avg ecoHealth "
+                + String.format("%.1f", getAverageEcoHealth()) + "/100";
     }
 
     /**
@@ -661,14 +1533,18 @@ public class WorldManager {
      * @return narration text
      */
     public String narrateTraining(Player player, String result) {
-        String prompt = "Narrate a training scene in an eco-quest RPG in 2-3 short, "
-                + "simple sentences (easy English, no difficult words). "
-                + "Adventurer " + player.getUsername() + " trained hard (HP now "
-                + player.getHp() + "/100, STR " + player.getStrength() + ", AGI "
-                + player.getAgility() + ", LCK " + player.getLuck() + "). "
+        String prompt = "Narrate a training scene in an eco-quest RPG in 1-2 SHORT "
+                + "punchy sentences of plain, direct English (no poetry, no riddles, "
+                + "no metaphors). Say what the player trained and how it went. "
+                + "Adventurer " + player.getUsername() + " trained (energy now "
+                + player.getEnergy() + "/" + player.getMaxEnergy() + ", Strength "
+                + player.getStrength() + ", Wisdom " + player.getWisdom()
+                + ", Agility " + player.getAgility() + ", Luck "
+                + player.getLuck() + "). "
                 + "Mechanical outcome: " + result;
-        String fallback = "You practise until your arms and legs ache. You are tired, "
-                + "but a little stronger. The wilds need strong helpers.";
+        String fallback = result != null && result.startsWith("FAIL")
+                ? "Training flopped today. No stat change - rest up and try again."
+                : "Solid session! Your stats ticked up. Keep it going!";
         return askAIOrFallback(prompt, fallback);
     }
 
@@ -713,34 +1589,34 @@ public class WorldManager {
                 ecoSum += ((Location) elements[i]).getEcoHealth();
             }
         }
-        int openQuests = 0;
-        for (int i = 0; i < questCount; i++) {
-            if (quests[i] != null && !quests[i].isCompleted()) {
-                openQuests++;
-            }
-        }
-        String worldState = "The world has " + locCount + " location(s), "
-                + "average ecoHealth " + (locCount == 0 ? 0 : ecoSum / locCount) + "/100, "
-                + "and " + openQuests + " open quest(s).";
+        // Note: no fixed quest total - quests are an open-ended pool
+        // that Storytellers can grow anytime.
+        String worldState = "The wild lands have " + locCount
+                + " location(s) with average ecoHealth "
+                + (locCount == 0 ? 0 : ecoSum / locCount) + "/100.";
         String prompt = "Write the short INTRO STORY of a simple DnD-style eco RPG. "
-                + "Use 5-7 short, simple sentences (easy English). "
-                + "Setting: the wild lands are hurt - storms, dirty water, and disappearing "
-                + "animals. The spirits of the land (NPCs) are asking for help. "
-                + "The hero is " + player.getUsername() + ", a new explorer. "
-                + "Story must say: 1) what happened to the world, 2) that talking to NPCs "
-                + "reveals quests, 3) finishing quests heals the land, 4) be careful - the "
-                + "road is dangerous. End with a call to adventure. " + worldState;
-        String fallback = "Long ago, the wild lands were green and full of life.\n"
-                + "Then the storms came. The water turned dark, the trees grew weak, "
-                + "and the animals began to leave.\n"
-                + "The old spirits of the land did not sleep - they waited.\n"
-                + "They waited for someone like you.\n\n"
-                + "You are " + player.getUsername() + ", a new explorer with a strong heart.\n"
-                + "Walk to the locations. Talk to the spirits who live there.\n"
-                + "They will tell you what the land needs - that is how you find quests.\n"
-                + "Finish the quests and the land will heal, step by step.\n"
-                + "But be careful: the road is hard, and you can get hurt.\n\n"
-                + "Your story starts now. " + worldState;
+                + "Use 4-6 SHORT punchy sentences of plain, direct English "
+                + "(strictly NO poetry, NO riddles, NO archaic words). "
+                + "Setting: the wild lands are hurt - storms, dirty water, "
+                + "vanishing animals. The spirits of the land (NPCs) are asking "
+                + "for help. The hero is " + player.getUsername()
+                + ", a new explorer. "
+                + "The story must say: 1) what happened to the world, 2) travel to "
+                + "locations and talk to the spirits you meet - they give you "
+                + "quests, 3) finishing quests heals the land, 4) the road is "
+                + "dangerous so watch your energy. End with a call to adventure. "
+                + worldState
+                + " Do NOT mention any total number of quests - new ones can "
+                + "appear anytime.";
+        String fallback = "The wild lands are in trouble - storms, dirty water, "
+                + "and animals moving away.\n\n"
+                + "You are " + player.getUsername() + ", a new explorer ready to help.\n"
+                + "TRAVEL to a location and look around. You might spot a spirit "
+                + "there - or you might not.\n"
+                + "TALK to any spirit you meet: they hand out quests.\n"
+                + "FINISH quests to heal the land. But watch your energy - the "
+                + "road can hurt you.\n\n"
+                + "Grab your gear - the wilds are waiting. " + worldState;
         return askAIOrFallback(prompt, fallback);
     }
 
@@ -796,9 +1672,20 @@ public class WorldManager {
         // World health.
         int locCount = countLocations();
         long ecoSum = 0;
+        int thrivingCount = 0;
+        int criticalCount = 0;
+        int vulnerableCount = 0; // includes moderate (25-74)
         for (int i = 0; i < elementCount; i++) {
             if (elements[i] instanceof Location) {
-                ecoSum += ((Location) elements[i]).getEcoHealth();
+                int eco = ((Location) elements[i]).getEcoHealth();
+                ecoSum += eco;
+                if (eco >= 75) {
+                    thrivingCount++;
+                } else if (eco < 25) {
+                    criticalCount++;
+                } else {
+                    vulnerableCount++;
+                }
             }
         }
         double avgEco = locCount == 0 ? 0.0 : (double) ecoSum / locCount;
@@ -807,32 +1694,45 @@ public class WorldManager {
         report.append("\n--- WORLD HEALTH ---\n");
         report.append(String.format("  Average ecoHealth: %.1f / 100 (%s) across %d location(s)%n",
                 avgEco, healthBand, locCount));
+        report.append(String.format("  Thriving: %d | Vulnerable/Moderate: %d | Critical: %d%n",
+                thrivingCount, vulnerableCount, criticalCount));
         report.append(String.format("  Final HP: %d/100 | Turns taken: %d%n",
                 player.getHp(), player.getTurnCount()));
 
-        // Ending tier: blend quest completion and world health.
-        int totalQuests = completed + unfinished;
-        double completionRatio = totalQuests == 0 ? 1.0 : (double) completed / totalQuests;
-        double tierScore = completionRatio * 50 + (avgEco / 100.0) * 50
-                + (player.getHp() > 0 ? 0 : -10);
-        String endingTier = determineEndingTier(tierScore, player.getHp());
+        // Dynamic ending tier: driven by the ecological state of ALL
+        // locations (thriving / mixed / vulnerable / critical / collapse).
+        String endingTier = determineDynamicEndingTier(locCount,
+                thrivingCount, criticalCount, player.getHp());
+        // Stats-based heroic variant: a dominant stat >= 8 appends a
+        // Stat Mastery Epilogue to the ending.
+        String masteryEpilogue = statMasteryEpilogue(player);
+        String fullEndingTitle = endingTier
+                + (masteryEpilogue == null ? "" : "\n  " + masteryEpilogue);
         report.append("\n--- ENDING TIER ---\n");
-        report.append("  ").append(endingTier).append('\n');
+        report.append("  ").append(fullEndingTitle).append('\n');
 
-        // ONE AI concluding paragraph (3-4 sentences).
+        // ONE AI concluding paragraph (3-4 short sentences).
         String questContext = buildQuestContextForPrompt(completed, unfinished);
-        String prompt = "Write the ending paragraph (exactly 3-4 short, simple sentences, "
-                + "easy English) of an eco-quest RPG story. The explorer " + player.getUsername()
+        String prompt = "Write the ending paragraph (exactly 3-4 SHORT punchy "
+                + "sentences of plain, direct English - no poetry, no riddles) "
+                + "of an eco-quest RPG story. The explorer " + player.getUsername()
                 + " ended with " + player.getHp() + "/100 HP after " + player.getTurnCount()
                 + " turns. " + questContext + " The world's average ecoHealth is "
                 + String.format("%.1f", avgEco) + "/100. "
-                + "The ending tier is '" + endingTier + "'. Close the story with hope.";
-        String fallbackParagraph = "The story of " + player.getUsername() + " ends here. "
-                + (completed > 0 ? completed + " quest(s) were done, and the land is healthier. "
-                : "No quests were done, so the land still waits for help. ")
-                + "The world's ecoHealth is " + String.format("%.1f", avgEco)
-                + "/100 (" + healthBand.toLowerCase() + "). "
-                + "The wilds will remember this journey. New guardians will come.";
+                + "The ending tier is '" + endingTier + "'."
+                + (masteryEpilogue == null ? "" : " The hero's epilogue is '"
+                + masteryEpilogue + "'.")
+                + " Say what the player achieved and end with hope.";
+        String fallbackParagraph = "The expedition of " + player.getUsername()
+                + " is over. " + (completed > 0
+                ? completed + " quest(s) done - the land is measurably healthier."
+                : "No quests were done - the land still needs help.")
+                + " World ecoHealth finished at " + String.format("%.1f", avgEco)
+                + "/100 (" + healthBand.toLowerCase() + ") - "
+                + thrivingCount + " thriving, " + criticalCount + " critical."
+                + (masteryEpilogue == null ? "" : " The hero earned the epilogue '"
+                + masteryEpilogue + "'.")
+                + " The wilds will remember this.";
         String aiParagraph = askAIOrFallback(prompt, fallbackParagraph);
         report.append("\n--- THE CHRONICLER'S TALE ---\n");
         report.append("  ").append(aiParagraph).append("\n");
@@ -852,6 +1752,109 @@ public class WorldManager {
             consoleText += "[! Could not save the ending report to file]\n";
         }
         return consoleText;
+    }
+
+    /**
+     * Determines the dynamic campaign ending from the ecological
+     * state of every location plus the explorer's survival:
+     * <ul>
+     *   <li>ALL THRIVING (every location >= 75): True Guardian /
+     *       Utopia ending.</li>
+     *   <li>MIXED (at least one thriving, others not): Hopeful
+     *       Restoration ending.</li>
+     *   <li>ALL VULNERABLE (no thriving, most 25-74): Fragile
+     *       Balance ending.</li>
+     *   <li>ALL CRITICAL (all or nearly all < 25, or collapse at 0
+     *       energy): Ecological Collapse ending.</li>
+     * </ul>
+     *
+     * @param locCount       total location count
+     * @param thrivingCount  locations with ecoHealth >= 75
+     * @param criticalCount  locations with ecoHealth < 25
+     * @param energy         the explorer's final energy (0 = collapse)
+     * @return the ending tier label with flavour text
+     */
+    private String determineDynamicEndingTier(int locCount, int thrivingCount,
+            int criticalCount, int energy) {
+        if (locCount == 0) {
+            return "TIER: QUIET TRAIL - An empty world; nothing was saved, "
+                    + "nothing was lost.";
+        }
+        if (energy <= 0) {
+            return "TIER: ECOLOGICAL COLLAPSE - The explorer collapsed at "
+                    + "zero energy before the wilds could recover. The wilds "
+                    + "fell silent... but seeds can still grow.";
+        }
+        // All (or nearly all: no thriving and every location critical
+        // except at most one) locations critical.
+        if (criticalCount >= locCount - (locCount > 2 ? 1 : 0)
+                && thrivingCount == 0 && criticalCount > 0) {
+            return "TIER: ECOLOGICAL COLLAPSE - Nearly every region fell "
+                    + "critical. The land is on its knees - it needs a new "
+                    + "guardian, fast.";
+        }
+        // All thriving: utopia.
+        if (thrivingCount == locCount) {
+            return "TIER: TRUE GUARDIAN (UTOPIA) - Every region thrives! "
+                    + "The wilds are whole again, and they sing the "
+                    + "explorer's name.";
+        }
+        // Mixed: at least one thriving region.
+        if (thrivingCount > 0) {
+            return "TIER: HOPEFUL RESTORATION - " + thrivingCount + " of "
+                    + locCount + " regions thrive while others still heal. "
+                    + "The wilds are on their way back.";
+        }
+        // No thriving; mostly vulnerable/moderate.
+        if (criticalCount <= locCount / 2) {
+            return "TIER: FRAGILE BALANCE - No region thrives yet, but most "
+                    + "still stand. The wilds hold on - barely.";
+        }
+        // Mostly critical but not collapse.
+        return "TIER: FRAGILE BALANCE (CRITICAL EDGE) - Most regions are "
+                + "critical and the rest wobble. The wilds are one bad "
+                + "season from collapse.";
+    }
+
+    /**
+     * Threshold at which a dominant stat earns a mastery epilogue.
+     */
+    private static final int STAT_MASTERY_THRESHOLD = 8;
+
+    /**
+     * Returns the Stats-Based Heroic Epilogue for the explorer's
+     * dominant stat when it reaches the mastery threshold (>= 8):
+     * Strength -> Titan of the Wilds, Wisdom -> Sage of the Canopy,
+     * Agility -> Phantom Ranger, Luck -> Fortune's Chosen. Returns
+     * null when no stat qualifies (ties favour the highest stat in
+     * STR, WIS, AGI, LCK order).
+     *
+     * @param player the concluding player
+     * @return the epilogue line, or null
+     */
+    public String statMasteryEpilogue(Player player) {
+        int str = player.getStrength();
+        int wis = player.getWisdom();
+        int agi = player.getAgility();
+        int lck = player.getLuck();
+        int best = Math.max(Math.max(str, wis), Math.max(agi, lck));
+        if (best < STAT_MASTERY_THRESHOLD) {
+            return null;
+        }
+        if (best == str) {
+            return "EPILOGUE: TITAN OF THE WILDS - Unmatched Strength ("
+                    + str + ") moved mountains and cleared every trail.";
+        }
+        if (best == wis) {
+            return "EPILOGUE: SAGE OF THE CANOPY - Peerless Wisdom ("
+                    + wis + ") read the land like an open book.";
+        }
+        if (best == agi) {
+            return "EPILOGUE: PHANTOM RANGER - Legendary Agility ("
+                    + agi + ") danced past every hazard unharmed.";
+        }
+        return "EPILOGUE: FORTUNE'S CHOSEN - Uncanny Luck (" + lck
+                + ") turned every setback into a windfall.";
     }
 
     /**
@@ -896,30 +1899,39 @@ public class WorldManager {
     }
 
     /**
-     * Determines the Ending Tier from the blended tier score and
-     * whether the explorer survived.
+     * Returns the ending CLASS for the current world/player state so
+     * the GUI can pick the matching ending artwork mood:
+     * 0 = True Guardian (all thriving), 1 = Hopeful Restoration
+     * (mixed), 2 = Fragile Balance (all vulnerable), 3 = Ecological
+     * Collapse (all critical or energy 0).
      *
-     * @param tierScore blended score (quest completion + world health)
-     * @param hp        final HP of the explorer
-     * @return the ending tier label with flavour text
+     * @param energy the explorer's final energy (0 = collapse)
+     * @return the ending class index 0-3
      */
-    private String determineEndingTier(double tierScore, int hp) {
-        if (hp <= 0) {
-            return "TIER: FADING FOOTPRINTS - The explorer fell before the wilds could fully heal, "
-                    + "but every seed planted still grows.";
+    public int getEndingClass(int energy) {
+        int locCount = countLocations();
+        int thriving = 0;
+        int critical = 0;
+        for (int i = 0; i < elementCount; i++) {
+            if (elements[i] instanceof Location) {
+                int eco = ((Location) elements[i]).getEcoHealth();
+                if (eco >= 75) {
+                    thriving++;
+                } else if (eco < 25) {
+                    critical++;
+                }
+            }
         }
-        if (tierScore >= 85) {
-            return "TIER: GUARDIAN OF THE GROVE - A near-perfect restoration; the wilds sing the explorer's name.";
+        if (energy <= 0 || (locCount > 0 && critical >= locCount
+                - (locCount > 2 ? 1 : 0) && thriving == 0 && critical > 0)) {
+            return 3; // Ecological Collapse
         }
-        if (tierScore >= 65) {
-            return "TIER: WILD WARDEN - Great work done, though scars remain on the land and the map.";
+        if (locCount > 0 && thriving == locCount) {
+            return 0; // True Guardian (utopia)
         }
-        if (tierScore >= 45) {
-            return "TIER: STEADY SAPLING - A promising start; the next guardian has real ground to gain.";
+        if (thriving > 0) {
+            return 1; // Hopeful Restoration (mixed)
         }
-        if (tierScore >= 25) {
-            return "TIER: WANDERING SEED - The journey mattered more than the harvest this time.";
-        }
-        return "TIER: QUIET TRAIL - The wilds barely noticed the passage; much remains to be done.";
+        return 2; // Fragile Balance (all vulnerable)
     }
 }

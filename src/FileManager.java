@@ -182,13 +182,12 @@ public class FileManager {
         try (BufferedReader br = new BufferedReader(
                 new java.io.FileReader(file, StandardCharsets.UTF_8))) {
             String line = br.readLine();
-            while (line != null && wm.getQuestCount() < wm.getQuests().length) {
+            while (line != null) {
                 String trimmed = line.trim();
                 if (!trimmed.isEmpty()) {
                     Quest quest = Quest.fromFileString(trimmed);
                     if (quest != null) {
-                        wm.getQuests()[wm.getQuestCount()] = quest;
-                        wm.setQuestCount(wm.getQuestCount() + 1);
+                        wm.addQuest(quest); // auto-grows, unlimited
                     }
                 }
                 line = br.readLine();

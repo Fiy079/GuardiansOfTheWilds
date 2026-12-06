@@ -31,6 +31,9 @@ public class Quest {
     /** EcoHealth restored to the location on success. */
     private int ecoReward;
 
+    /** XP gained by the player on success. */
+    private int xpReward;
+
     /** HP lost by the player on failure. */
     private int hpPenalty;
 
@@ -44,7 +47,8 @@ public class Quest {
     public static final int MAX_DIFFICULTY = 12;
 
     /**
-     * Constructs a quest.
+     * Constructs a quest with an explicit XP reward (used by the
+     * Swing GUI quest-builder).
      *
      * @param questId      unique quest id
      * @param title        display title
@@ -52,19 +56,40 @@ public class Quest {
      * @param requiredStat "STR", "AGI", or "LCK"
      * @param difficulty   difficulty rating 1-12
      * @param ecoReward    ecoHealth restored on success
-     * @param hpPenalty    HP lost on failure
+     * @param xpReward     XP granted on success
+     * @param hpPenalty    energy lost on failure
      * @param isCompleted  completion flag
      */
     public Quest(int questId, String title, int locationId, String requiredStat,
-                 int difficulty, int ecoReward, int hpPenalty, boolean isCompleted) {
+                 int difficulty, int ecoReward, int xpReward, int hpPenalty,
+                 boolean isCompleted) {
         this.questId = questId;
         this.title = title;
         this.locationId = locationId;
         setRequiredStat(requiredStat);
         setDifficulty(difficulty);
         this.ecoReward = ecoReward;
+        this.xpReward = xpReward;
         this.hpPenalty = hpPenalty;
         this.isCompleted = isCompleted;
+    }
+
+    /**
+     * Constructs a quest with the default XP reward of 2.
+     *
+     * @param questId      unique quest id
+     * @param title        display title
+     * @param locationId   target location id
+     * @param requiredStat "STR", "AGI", or "LCK"
+     * @param difficulty   difficulty rating 1-12
+     * @param ecoReward    ecoHealth restored on success
+     * @param hpPenalty    energy lost on failure
+     * @param isCompleted  completion flag
+     */
+    public Quest(int questId, String title, int locationId, String requiredStat,
+                 int difficulty, int ecoReward, int hpPenalty, boolean isCompleted) {
+        this(questId, title, locationId, requiredStat, difficulty, ecoReward, 2,
+                hpPenalty, isCompleted);
     }
 
     /**
@@ -186,9 +211,27 @@ public class Quest {
     }
 
     /**
-     * Returns the HP penalty on failure.
+     * Returns the XP reward on success.
      *
-     * @return the HP penalty
+     * @return the XP reward
+     */
+    public int getXpReward() {
+        return xpReward;
+    }
+
+    /**
+     * Sets the XP reward on success.
+     *
+     * @param xpReward the new XP reward
+     */
+    public void setXpReward(int xpReward) {
+        this.xpReward = xpReward;
+    }
+
+    /**
+     * Returns the energy penalty on failure.
+     *
+     * @return the energy penalty
      */
     public int getHpPenalty() {
         return hpPenalty;
@@ -222,7 +265,7 @@ public class Quest {
     }
 
     /**
-     * Renders this quest as a console listing line.
+     * Renders this quest as a console/GUI listing text.
      *
      * @return a formatted multi-line quest description
      */
@@ -230,26 +273,47 @@ public class Quest {
         StringBuilder sb = new StringBuilder();
         sb.append("  Quest #").append(questId).append("  ").append(title).append('\n');
         sb.append("    At Location #").append(locationId)
-          .append(" | Tests ").append(requiredStat)
+          .append(" | Tests ").append(statDisplayName())
           .append(" | Difficulty ").append(difficulty).append('/').append(MAX_DIFFICULTY).append('\n');
-        sb.append("    Rewards: +").append(ecoReward).append(" ecoHealth")
-          .append(" | Risk: -").append(hpPenalty).append(" HP on failure")
+        sb.append("    Rewards: +").append(ecoReward).append(" ecoHealth, +")
+          .append(xpReward).append(" XP")
+          .append(" | Risk: -").append(hpPenalty).append(" energy on failure")
           .append(" | Status: ").append(isCompleted ? "COMPLETED" : "OPEN");
         return sb.toString();
     }
 
     /**
-     * Serialises this quest to one quests.txt line.
+     * Returns the display name of the tested stat: STR -> Strength,
+     * AGI -> Agility, LCK -> Luck.
      *
-     * @return questId|title|locationId|requiredStat|difficulty|ecoReward|hpPenalty|isCompleted
+     * @return the friendly stat name
      */
-    public String formatForFile() {
-        return questId + "|" + title + "|" + locationId + "|" + requiredStat
-                + "|" + difficulty + "|" + ecoReward + "|" + hpPenalty + "|" + isCompleted;
+    public String statDisplayName() {
+        if ("AGI".equals(requiredStat)) {
+            return "Agility (AGI)";
+        }
+        if ("LCK".equals(requiredStat)) {
+            return "Luck (LCK)";
+        }
+        return "Strength (STR)";
     }
 
     /**
-     * Reconstructs a Quest from one quests.txt line.
+     * Serialises this quest to one quests.txt line. XP reward
+     * (9th field) is optional on load for backward compatibility.
+     *
+     * @return questId|title|locationId|requiredStat|difficulty|ecoReward|xpReward|hpPenalty|isCompleted
+     */
+    public String formatForFile() {
+        return questId + "|" + title + "|" + locationId + "|" + requiredStat
+                + "|" + difficulty + "|" + ecoReward + "|" + xpReward + "|" + hpPenalty
+                + "|" + isCompleted;
+    }
+
+    /**
+     * Reconstructs a Quest from one quests.txt line. Accepts both
+     * the new 9-field format (with xpReward) and the old 8-field
+     * format (xpReward defaults to 2).
      *
      * @param line one raw quests.txt line
      * @return the parsed Quest, or null if malformed
@@ -260,10 +324,21 @@ public class Quest {
             return null;
         }
         try {
+            if (parts.length >= 9) {
+                return new Quest(Integer.parseInt(parts[0].trim()), parts[1],
+                        Integer.parseInt(parts[2].trim()), parts[3],
+                        Integer.parseInt(parts[4].trim()),
+                        Integer.parseInt(parts[5].trim()),
+                        Integer.parseInt(parts[6].trim()),
+                        Integer.parseInt(parts[7].trim()),
+                        Boolean.parseBoolean(parts[8].trim()));
+            }
+            // Old 8-field format: field 6 was hpPenalty, field 7 completed.
             return new Quest(Integer.parseInt(parts[0].trim()), parts[1],
                     Integer.parseInt(parts[2].trim()), parts[3],
                     Integer.parseInt(parts[4].trim()),
                     Integer.parseInt(parts[5].trim()),
+                    2, // default XP
                     Integer.parseInt(parts[6].trim()),
                     Boolean.parseBoolean(parts[7].trim()));
         } catch (NumberFormatException nfe) {

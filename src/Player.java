@@ -3,42 +3,82 @@
  *
  * Explorer (player) account with RPG stats. A Player has:
  * <ul>
- *   <li>HP - current health points, capped at 100, death at 0</li>
- *   <li>STR - strength, gates strength-based stat-check quests</li>
- *   <li>AGI - agility, gates agility-based stat-check quests</li>
- *   <li>LCK - luck, gates luck-based stat-check quests and adds a
- *              random luck bonus to every quest attempt</li>
+ *   <li>Energy - current health/energy, capped at the level-based
+ *       maximum, 0 = collapse (forced ending)</li>
+ *   <li>Strength (STR) - heavy physical work (clearing, planting, hauling)</li>
+ *   <li>Wisdom (WIS) - reading signs, observation, quest insight</li>
+ *   <li>Agility (AGI) - dodging hazards and reducing energy loss</li>
+ *   <li>Luck (LCK) - improves training success and event outcomes</li>
+ *   <li>XP and Level - gained by completing quests; every 3 XP
+ *       grants a level, and each level adds +5 max energy.</li>
  *   <li>turnCount - how many "turns" (player actions) have elapsed;
- *              environmental turn events fire after each action</li>
+ *              eco-degradation events roll after each action</li>
  * </ul>
  *
- * UN SDG alignment: SDG 13/15 - training and resting teach players
- * that a healthy adventurer, like a healthy ecosystem, needs balance.
+ * Gameplay effects of the stats (beyond quest checks):
+ * <ul>
+ *   <li>Agility - every environmental hazard that would drain
+ *       energy triggers an agility dodge check; high agility
+ *       reduces or nullifies the damage.</li>
+ *   <li>Luck - the training failure chance is reduced by 1% per
+ *       luck point, and luck adds its value to quest-attempt
+ *       wisdom-bonus rolls (in WorldManager).</li>
+ * </ul>
  *
  * File format (users.txt):
- * username|password|role|hp|str|agi|lck|turnCount|discoveredQuestIds
+ * username|password|role|energy|str|wis|agi|lck|turnCount|xp|level|discoveredQuestIds
+ *
+ * Older formats (str/nat/wis and str/agi/lck legacy lines) still
+ * load: a Nature value maps to Agility and the fourth stat defaults.
  *
  * @author Guardians of the Wilds
  */
 public class Player extends User {
 
-    /** Maximum HP a Player can ever have. */
-    public static final int MAX_HP = 100;
+    /** Base maximum energy a Player starts with. */
+    public static final int BASE_MAX_ENERGY = 100;
 
-    /** Maximum value any single stat (STR/AGI/LCK) can reach. */
+    /** Extra maximum energy gained per level. */
+    public static final int ENERGY_PER_LEVEL = 5;
+
+    /** XP needed per level. */
+    public static final int XP_PER_LEVEL = 3;
+
+    /** Maximum value any single stat (STR/WIS/AGI/LCK) can reach. */
     public static final int STAT_CAP = 10;
 
-    /** HP cost of one training session. */
-    public static final int TRAIN_HP_COST = 15;
+    /** Minimum value any single stat can drain to. */
+    public static final int STAT_FLOOR = 1;
 
-    /** Minimum HP required to survive a training session. */
-    public static final int TRAIN_HP_MIN = 15;
+    /** Stat boost codes for boostStat(): Strength. */
+    public static final int BOOST_STR = 0;
 
-    private int hp;
+    /** Stat boost codes for boostStat(): Agility. */
+    public static final int BOOST_AGI = 1;
+
+    /** Stat boost codes for boostStat(): Luck. */
+    public static final int BOOST_LCK = 2;
+
+    /** Stat boost codes for boostStat(): Wisdom. */
+    public static final int BOOST_WIS = 3;
+
+    /** Energy cost of one training session. */
+    public static final int TRAIN_ENERGY_COST = 15;
+
+    /** Minimum energy required to survive a training session. */
+    public static final int TRAIN_ENERGY_MIN = 15;
+
+    /** Base chance (percent) that a training session fails. */
+    public static final int TRAIN_FAIL_CHANCE_BASE = 20;
+
+    private int energy;
     private int strength;
+    private int wisdom;
     private int agility;
     private int luck;
     private int turnCount;
+    private int xp;
+    private int level;
 
     /**
      * Ids of quests this player has learned about by talking to the
@@ -49,6 +89,15 @@ public class Player extends User {
     private int discoveredCount = 0;
 
     /**
+     * Ids of NPCs this player has already spoken to during the
+     * CURRENT visit to a location. The list resets whenever the
+     * player travels (a new visit means NPCs may be met again).
+     * Plain array, no Collections.
+     */
+    private final int[] spokenNpcIds = new int[30];
+    private int spokenCount = 0;
+
+    /**
      * Creates a brand new Explorer with starting stats.
      *
      * @param username the login name
@@ -56,11 +105,14 @@ public class Player extends User {
      */
     public Player(String username, String password) {
         super(username, password, "EXPLORER");
-        this.hp = 100;
+        this.energy = 100;
         this.strength = 3;
-        this.agility = 3;
+        this.wisdom = 2;
+        this.agility = 2;
         this.luck = 2;
         this.turnCount = 0;
+        this.xp = 0;
+        this.level = 1;
     }
 
     /**
@@ -68,56 +120,90 @@ public class Player extends User {
      *
      * @param username  login name
      * @param password  login password
-     * @param hp        persisted health points
-     * @param strength  persisted strength stat
-     * @param agility   persisted agility stat
-     * @param luck      persisted luck stat
+     * @param energy    persisted energy
+     * @param strength  persisted Strength stat
+     * @param wisdom    persisted Wisdom stat
+     * @param agility   persisted Agility stat
+     * @param luck      persisted Luck stat
      * @param turnCount persisted turn counter
+     * @param xp        persisted experience points
+     * @param level     persisted level
      */
-    public Player(String username, String password, int hp, int strength,
-                  int agility, int luck, int turnCount) {
+    public Player(String username, String password, int energy, int strength,
+                  int wisdom, int agility, int luck, int turnCount,
+                  int xp, int level) {
         super(username, password, "EXPLORER");
-        this.hp = hp;
+        this.energy = energy;
         this.strength = strength;
+        this.wisdom = wisdom;
         this.agility = agility;
         this.luck = luck;
         this.turnCount = turnCount;
+        this.xp = xp;
+        this.level = Math.max(1, level);
     }
 
     /**
-     * Returns the current health points.
+     * Returns the maximum energy for the player's current level.
      *
-     * @return current HP (0-100)
+     * @return max energy (100 + 5 per level above 1)
+     */
+    public int getMaxEnergy() {
+        return BASE_MAX_ENERGY + (level - 1) * ENERGY_PER_LEVEL;
+    }
+
+    /**
+     * Returns the current energy.
+     *
+     * @return current energy (0..max)
      */
     public int getHp() {
-        return hp;
+        return energy;
     }
 
     /**
-     * Returns the strength stat.
+     * Returns the current energy (GUI-friendly alias of getHp()).
      *
-     * @return STR value (0-10)
+     * @return current energy
+     */
+    public int getEnergy() {
+        return energy;
+    }
+
+    /**
+     * Returns the Strength stat.
+     *
+     * @return STR value (1-10)
      */
     public int getStrength() {
         return strength;
     }
 
     /**
-     * Returns the agility stat.
+     * Returns the Wisdom stat.
      *
-     * @return AGI value (0-10)
+     * @return WIS value (1-10)
      */
-    public int getAgility() {
-        return agility;
+    public int getWisdom() {
+        return wisdom;
     }
 
     /**
-     * Returns the luck stat.
+     * Returns the Luck stat (was the old Nature/AGI display slot).
      *
-     * @return LCK value (0-10)
+     * @return LCK value (1-10)
      */
     public int getLuck() {
         return luck;
+    }
+
+    /**
+     * Returns the Agility stat.
+     *
+     * @return AGI value (1-10)
+     */
+    public int getAgility() {
+        return agility;
     }
 
     /**
@@ -127,6 +213,33 @@ public class Player extends User {
      */
     public int getTurnCount() {
         return turnCount;
+    }
+
+    /**
+     * Returns the current experience points.
+     *
+     * @return XP total
+     */
+    public int getXp() {
+        return xp;
+    }
+
+    /**
+     * Returns the current level.
+     *
+     * @return level (starts at 1)
+     */
+    public int getLevel() {
+        return level;
+    }
+
+    /**
+     * Returns true when the player has no energy left.
+     *
+     * @return true if energy has reached 0
+     */
+    public boolean isDefeated() {
+        return energy <= 0;
     }
 
     /**
@@ -162,70 +275,260 @@ public class Player extends User {
     }
 
     /**
-     * Returns true when the player has no health left.
+     * Records that this player has spoken to an NPC during the
+     * current visit. Duplicate ids are ignored.
      *
-     * @return true if hp has reached 0
+     * @param npcId the NPC element id
      */
-    public boolean isDefeated() {
-        return hp <= 0;
+    public void markNpcSpoken(int npcId) {
+        if (hasSpokenTo(npcId)) {
+            return;
+        }
+        if (spokenCount >= spokenNpcIds.length) {
+            return;
+        }
+        spokenNpcIds[spokenCount] = npcId;
+        spokenCount++;
     }
 
     /**
-     * Recovers health points, clamped to MAX_HP.
+     * Returns true if this player has spoken to the NPC during the
+     * current visit.
      *
-     * @param amount how much HP to recover (negative values are ignored)
+     * @param npcId the NPC element id
+     * @return true if already spoken
+     */
+    public boolean hasSpokenTo(int npcId) {
+        for (int i = 0; i < spokenCount; i++) {
+            if (spokenNpcIds[i] == npcId) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Clears the spoken-NPC list. Called when the player travels to
+     * a new location - a fresh visit means NPCs can be met again.
+     */
+    public void resetSpokenNpcs() {
+        spokenCount = 0;
+    }
+
+    /**
+     * Recovers energy, clamped to the level-based maximum.
+     *
+     * @param amount how much energy to recover (negative ignored)
      */
     public void rest(int amount) {
         if (amount <= 0) {
             return;
         }
-        this.hp = Math.min(hp + amount, MAX_HP);
+        this.energy = Math.min(energy + amount, getMaxEnergy());
     }
 
     /**
-     * Applies damage, clamped so HP never drops below 0.
+     * Applies damage, clamped so energy never drops below 0.
      *
-     * @param amount how much HP to lose (negative values are ignored)
+     * @param amount how much energy to lose (negative ignored)
      */
     public void takeDamage(int amount) {
         if (amount <= 0) {
             return;
         }
-        this.hp = Math.max(hp - amount, 0);
+        this.energy = Math.max(energy - amount, 0);
     }
 
     /**
-     * Costs 15 HP and randomly increases STR, AGI, or LCK by +1
-     * (up to the cap of 10). Only works when HP is above 15, so
-     * exhausted adventurers must rest before training again.
+     * AGILITY DODGE: applies hazard damage after an agility check.
+     * The dodge roll is 2 x Agility + a random 0-9; a roll of 10+
+     * nullifies the damage entirely, 5-9 halves it (rounded up).
+     * Higher agility means hazards hurt far less.
      *
-     * @return a short human-readable description of the outcome,
-     *         or null if training was not possible
+     * @param amount the raw hazard damage
+     * @return the amount actually applied
+     */
+    public int takeDamageWithDodge(int amount) {
+        if (amount <= 0) {
+            return 0;
+        }
+        int dodgeRoll = agility * 2 + (int) (Math.random() * 10);
+        int applied;
+        if (dodgeRoll >= 10) {
+            applied = 0;
+        } else if (dodgeRoll >= 5) {
+            applied = (amount + 1) / 2;
+        } else {
+            applied = amount;
+        }
+        takeDamage(applied);
+        return applied;
+    }
+
+    /**
+     * Drains Strength by 1, clamped at the floor of 1.
+     */
+    public void drainStrength() {
+        this.strength = Math.max(STAT_FLOOR, strength - 1);
+    }
+
+    /**
+     * Directly boosts a stat by +1 with NO energy cost - the quest
+     * completion reward. Clamped at the cap of 10.
+     *
+     * @param code BOOST_STR, BOOST_AGI, BOOST_LCK, or BOOST_WIS
+     * @return the new stat value, or -1 when already at the cap
+     */
+    public int boostStat(int code) {
+        if (code == BOOST_STR) {
+            if (strength >= STAT_CAP) {
+                return -1;
+            }
+            strength++;
+            return strength;
+        }
+        if (code == BOOST_AGI) {
+            if (agility >= STAT_CAP) {
+                return -1;
+            }
+            agility++;
+            return agility;
+        }
+        if (code == BOOST_LCK) {
+            if (luck >= STAT_CAP) {
+                return -1;
+            }
+            luck++;
+            return luck;
+        }
+        if (code == BOOST_WIS) {
+            if (wisdom >= STAT_CAP) {
+                return -1;
+            }
+            wisdom++;
+            return wisdom;
+        }
+        return -1;
+    }
+
+    /**
+     * Drains Wisdom by 1, clamped at the floor of 1.
+     */
+    public void drainWisdom() {
+        this.wisdom = Math.max(STAT_FLOOR, wisdom - 1);
+    }
+
+    /**
+     * Drains Agility by 1, clamped at the floor of 1.
+     */
+    public void drainAgility() {
+        this.agility = Math.max(STAT_FLOOR, agility - 1);
+    }
+
+    /**
+     * Drains Luck by 1, clamped at the floor of 1.
+     */
+    public void drainLuck() {
+        this.luck = Math.max(STAT_FLOOR, luck - 1);
+    }
+
+    /**
+     * Grants experience points and processes any level-ups.
+     * Each level grants +5 maximum energy and heals 10 energy.
+     *
+     * @param amount how many XP to grant
+     * @return the number of levels gained (0 if none)
+     */
+    public int gainXp(int amount) {
+        if (amount <= 0) {
+            return 0;
+        }
+        this.xp += amount;
+        int levelsGained = 0;
+        while (this.xp >= level * XP_PER_LEVEL) {
+            this.xp -= level * XP_PER_LEVEL;
+            level++;
+            levelsGained++;
+            rest(10); // a level-up refreshes the spirit
+        }
+        return levelsGained;
+    }
+
+    /**
+     * Returns the effective training failure chance for this player:
+     * the 20% base reduced by 1% per Luck point (min 5%).
+     *
+     * @return the failure chance in percent
+     */
+    public int getTrainFailChance() {
+        return Math.max(5, TRAIN_FAIL_CHANCE_BASE - luck);
+    }
+
+    /**
+     * Costs 15 energy and randomly raises Strength, Wisdom, Agility,
+     * or Luck by +1 (up to the cap of 10). The failure chance is the
+     * Luck-adjusted base (LUCK helps training succeed). A failure
+     * grants nothing but the energy cost is still paid. Only works
+     * when energy is above 15.
+     *
+     * @return a short description of the outcome, or null if training
+     *         was not possible (too tired, or all stats capped)
      */
     public String trainRandomStat() {
-        if (hp <= TRAIN_HP_MIN) {
+        if (energy <= TRAIN_ENERGY_MIN) {
             return null;
         }
-        if (strength >= STAT_CAP && agility >= STAT_CAP && luck >= STAT_CAP) {
+        if (strength >= STAT_CAP && wisdom >= STAT_CAP
+                && agility >= STAT_CAP && luck >= STAT_CAP) {
             return null; // nothing left to train
         }
-        takeDamage(TRAIN_HP_COST);
+        takeDamage(TRAIN_ENERGY_COST);
+
+        // Training failure: Luck-reduced chance.
+        if ((int) (Math.random() * 100) < getTrainFailChance()) {
+            return "FAIL: " + randomFailReason() + " No stat change. Energy -15.";
+        }
+
         // Keep re-rolling until we hit a stat that is below the cap.
         while (true) {
-            int pick = (int) (Math.random() * 3);
+            int pick = (int) (Math.random() * 4);
             if (pick == 0 && strength < STAT_CAP) {
                 strength++;
-                return "You lift and carry heavy branches. STR +1 (now " + strength + "), HP -15.";
+                return "OK: You hauled branches and built muscle. STR +1 (now "
+                        + strength + "), Energy -15.";
             }
-            if (pick == 1 && agility < STAT_CAP) {
+            if (pick == 1 && wisdom < STAT_CAP) {
+                wisdom++;
+                return "OK: You studied the land and learned its tricks. WIS +1 (now "
+                        + wisdom + "), Energy -15.";
+            }
+            if (pick == 2 && agility < STAT_CAP) {
                 agility++;
-                return "You run and jump between the trees. AGI +1 (now " + agility + "), HP -15.";
+                return "OK: You sprinted rough trails until your footing was sure. "
+                        + "AGI +1 (now " + agility + "), Energy -15.";
             }
-            if (pick == 2 && luck < STAT_CAP) {
+            if (pick == 3 && luck < STAT_CAP) {
                 luck++;
-                return "You help a small animal in trouble. LCK +1 (now " + luck + "), HP -15.";
+                return "OK: You helped a stranger and good fortune followed. "
+                        + "LCK +1 (now " + luck + "), Energy -15.";
             }
         }
+    }
+
+    /**
+     * Returns one random training-failure flavour reason.
+     *
+     * @return a short failure reason
+     */
+    private String randomFailReason() {
+        int pick = (int) (Math.random() * 3);
+        if (pick == 0) {
+            return "You ran out of steam halfway.";
+        }
+        if (pick == 1) {
+            return "A storm wrecked your training session.";
+        }
+        return "Loud noises broke your focus.";
     }
 
     /**
@@ -236,27 +539,28 @@ public class Player extends User {
     }
 
     /**
-     * Renders the character sheet shown by the Explorer menu.
+     * Renders the character sheet shown by the GUI stats panel.
      *
      * @return a formatted multi-line character sheet
      */
     public String getCharacterSheet() {
         StringBuilder sb = new StringBuilder();
         sb.append("  Name : ").append(getUsername()).append(" the Explorer\n");
-        sb.append("  HP   : ").append(hp).append("/").append(MAX_HP).append("\n");
-        sb.append("  STR  : ").append(strength).append("   AGI: ").append(agility)
-          .append("   LCK: ").append(luck).append("\n");
-        sb.append("  Turns survived: ").append(turnCount);
+        sb.append("  Level: ").append(level).append(" (XP ").append(xp).append("/")
+          .append(level * XP_PER_LEVEL).append(")\n");
+        sb.append("  Energy: ").append(energy).append("/").append(getMaxEnergy()).append("\n");
+        sb.append("  STR  : ").append(strength).append("   WIS: ").append(wisdom)
+          .append("   AGI: ").append(agility).append("   LCK: ").append(luck).append("\n");
+        sb.append("  Turns taken: ").append(turnCount);
         return sb.toString();
     }
 
     /**
      * Serialises this Explorer to one pipe-delimited line of users.txt.
-     * Player lines are longer than base User lines; the role field
-     * tells FileManager which parser to use. The last field is the
-     * comma-separated list of discovered (NPC-revealed) quest ids.
+     * The last field is the comma-separated list of discovered
+     * (NPC-revealed) quest ids.
      *
-     * @return username|password|EXPLORER|hp|str|agi|lck|turnCount|discoveredIds
+     * @return username|password|EXPLORER|energy|str|wis|agi|lck|turns|xp|level|discovered
      */
     @Override
     public String toFileString() {
@@ -268,12 +572,17 @@ public class Player extends User {
             discovered.append(discoveredQuests[i]);
         }
         return getUsername() + "|" + getPassword() + "|" + getRole() + "|"
-                + hp + "|" + strength + "|" + agility + "|" + luck + "|" + turnCount
-                + "|" + discovered;
+                + energy + "|" + strength + "|" + wisdom + "|" + agility + "|"
+                + luck + "|" + turnCount + "|" + xp + "|" + level + "|"
+                + discovered;
     }
 
     /**
      * Reconstructs a Player from a full pipe-delimited users.txt line.
+     * Accepts the current 12-field format
+     * (energy|str|wis|agi|lck|turns|xp|level|discovered), the older
+     * 11-field Nature format (str|nat|wis -> nature maps to agility,
+     * luck defaults to 2), and legacy 9-field lines.
      *
      * @param line one raw line of users.txt
      * @return the parsed Player, or null if the line is malformed
@@ -284,25 +593,75 @@ public class Player extends User {
             return null;
         }
         try {
-            Player player = new Player(parts[0], parts[1],
-                    Integer.parseInt(parts[3].trim()),
-                    Integer.parseInt(parts[4].trim()),
-                    Integer.parseInt(parts[5].trim()),
-                    Integer.parseInt(parts[6].trim()),
-                    Integer.parseInt(parts[7].trim()));
-            if (parts.length >= 9 && !parts[8].trim().isEmpty()) {
-                String[] ids = parts[8].trim().split(",");
-                for (int i = 0; i < ids.length; i++) {
-                    try {
-                        player.discoverQuest(Integer.parseInt(ids[i].trim()));
-                    } catch (NumberFormatException nfe) {
-                        // Skip a malformed id; the rest still load.
-                    }
-                }
+            int energy = Integer.parseInt(parts[3].trim());
+            int strength = Integer.parseInt(parts[4].trim());
+            Player player;
+            if (parts.length >= 12) {
+                // Current: str|wis|agi|lck|turns|xp|level|discovered
+                player = new Player(parts[0], parts[1], energy, strength,
+                        Integer.parseInt(parts[5].trim()),
+                        Integer.parseInt(parts[6].trim()),
+                        Integer.parseInt(parts[7].trim()),
+                        Integer.parseInt(parts[8].trim()),
+                        Integer.parseInt(parts[9].trim()),
+                        Integer.parseInt(parts[10].trim()));
+                loadDiscovered(player, parts[11]);
+            } else if (parts.length == 11) {
+                // Old Nature format: str|nat|wis|turns|xp|level|discovered.
+                // Nature becomes Agility; Luck defaults to 2.
+                player = new Player(parts[0], parts[1], energy, strength,
+                        Integer.parseInt(parts[6].trim()),
+                        Integer.parseInt(parts[5].trim()),
+                        2,
+                        Integer.parseInt(parts[7].trim()),
+                        Integer.parseInt(parts[8].trim()),
+                        Integer.parseInt(parts[9].trim()));
+                loadDiscovered(player, parts[10]);
+            } else if (parts.length == 9 || parts.length == 10) {
+                // Legacy 9/10-field: energy|str|agi|lck|turns[|xp].
+                player = new Player(parts[0], parts[1], energy, strength,
+                        Integer.parseInt(parts[6].trim()),
+                        Integer.parseInt(parts[5].trim()),
+                        Integer.parseInt(parts[6].trim()),
+                        Integer.parseInt(parts[7].trim()),
+                        parts.length >= 10
+                                ? Integer.parseInt(parts[8].trim()) : 0,
+                        1);
+                loadDiscovered(player, parts[parts.length - 1]);
+            } else {
+                // 8-field legacy: no stats beyond str/agi/lck.
+                player = new Player(parts[0], parts[1], energy, strength,
+                        2, Integer.parseInt(parts[5].trim()),
+                        Integer.parseInt(parts[6].trim()),
+                        Integer.parseInt(parts[7].trim()), 0, 1);
             }
             return player;
         } catch (NumberFormatException nfe) {
             return null;
+        }
+    }
+
+    /**
+     * Loads the comma-separated discovered-quest id list into a player.
+     *
+     * @param player the target player
+     * @param field  the raw comma-separated field ("" allowed)
+     */
+    private static void loadDiscovered(Player player, String field) {
+        if (field == null) {
+            return;
+        }
+        String trimmed = field.trim();
+        if (trimmed.isEmpty()) {
+            return;
+        }
+        String[] ids = trimmed.split(",");
+        for (int i = 0; i < ids.length; i++) {
+            try {
+                player.discoverQuest(Integer.parseInt(ids[i].trim()));
+            } catch (NumberFormatException nfe) {
+                // Skip a malformed id; the rest still load.
+            }
         }
     }
 }
