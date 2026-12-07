@@ -38,8 +38,14 @@ public class Player extends User {
     /** Base maximum energy a Player starts with. */
     public static final int BASE_MAX_ENERGY = 100;
 
-    /** Extra maximum energy gained per level. */
-    public static final int ENERGY_PER_LEVEL = 5;
+    /** Hard ceiling for maximum energy: maxEnergy is LOCKED at 100 -
+     *  level-ups never raise it, so Energy always displays cleanly
+     *  out of /100. */
+    public static final int MAX_ENERGY_CEILING = 100;
+
+    /** Legacy constant kept for save compatibility; no longer used
+     *  (level-ups grant no extra max energy). */
+    public static final int ENERGY_PER_LEVEL = 0;
 
     /** XP needed per level. */
     public static final int XP_PER_LEVEL = 3;
@@ -151,7 +157,9 @@ public class Player extends User {
      * @return max energy (100 + 5 per level above 1)
      */
     public int getMaxEnergy() {
-        return BASE_MAX_ENERGY + (level - 1) * ENERGY_PER_LEVEL;
+        // LOCKED at 100: maxEnergy never grows with level, so energy
+        // always displays cleanly out of /100 (fix for 20/105).
+        return MAX_ENERGY_CEILING;
     }
 
     /**

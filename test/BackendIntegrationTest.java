@@ -378,8 +378,23 @@ public class BackendIntegrationTest {
             }
         }
         System.out.println("    eco alerts: " + events + "/200 turns");
-        check("eco degradation fires at the harsh rate (~40%)",
-                events > 55 && events < 105);
+        check("eco degradation fires at the early-game rate (~26%)",
+                events > 30 && events < 70);
+        // Late-game probes (turn 70+) hit the full 40% ceiling.
+        int lateEvents = 0;
+        for (int i = 0; i < 200; i++) {
+            Player probe = new Player("probeLate" + i, "x");
+            for (int t = 0; t < 70; t++) {
+                probe.incrementTurn();
+            }
+            String ev = world.triggerTurnEvent(probe);
+            if (ev.contains("ECO ALERT")) {
+                lateEvents++;
+            }
+        }
+        System.out.println("    late eco alerts: " + lateEvents + "/200 turns");
+        check("eco degradation fires at the late-game rate (~40%)",
+                lateEvents > 60 && lateEvents < 105);
 
         // --- REST restricted to the current location ---
         // Stand nowhere: resting anywhere must throw.
@@ -464,6 +479,8 @@ public class BackendIntegrationTest {
         // --- PROGRESSIVE TURN-BASED ECO DAMAGE SCALING ---
         // Roll the curve many times per tier and confirm every value
         // lands in its band, and that the tiers actually differ.
+        // EXTENDED EARLY GAME: gentle through Turn 30, mid 31-60,
+        // severe 61+.
         boolean earlyOk = true;
         boolean midOk = true;
         boolean lateOk = true;
@@ -471,15 +488,19 @@ public class BackendIntegrationTest {
         int lateMin = 100;
         for (int i = 0; i < 2000; i++) {
             int early = WorldManager.rollEcoDamageForTurn(5);
-            int mid = WorldManager.rollEcoDamageForTurn(18);
-            int late = WorldManager.rollEcoDamageForTurn(40);
-            if (early < 4 || early > 7) {
+            int earlyEdge = WorldManager.rollEcoDamageForTurn(30);
+            int mid = WorldManager.rollEcoDamageForTurn(45);
+            int late = WorldManager.rollEcoDamageForTurn(70);
+            if (early < 3 || early > 6) {
                 earlyOk = false;
             }
-            if (mid < 8 || mid > 13) {
+            if (earlyEdge < 3 || earlyEdge > 6) {
+                earlyOk = false;
+            }
+            if (mid < 7 || mid > 12) {
                 midOk = false;
             }
-            if (late < 14 || late > 20) {
+            if (late < 13 || late > 20) {
                 lateOk = false;
             }
             if (early > earlyMax) {
@@ -489,15 +510,17 @@ public class BackendIntegrationTest {
                 lateMin = late;
             }
         }
-        check("eco damage early game (turn 5): 4-7 only",
-                earlyOk && earlyMax >= 6);
-        check("eco damage mid game (turn 18): 8-13 only", midOk);
-        check("eco damage late game (turn 40): 14-20 only",
-                lateOk && lateMin <= 15);
+        check("eco damage early game (turns 5 AND 30): 3-6 only",
+                earlyOk && earlyMax >= 5);
+        check("eco damage mid game (turn 45): 7-12 only", midOk);
+        check("eco damage late game (turn 70): 13-20 only",
+                lateOk && lateMin <= 14);
         check("late-game damage exceeds early-game damage",
-                lateMin > earlyMax || (earlyMax == 7 && lateMin >= 14));
+                lateMin > earlyMax || (earlyMax == 6 && lateMin >= 13));
 
         // --- PROGRESSIVE TURN-BASED QUEST DIFFICULTY SCALING ---
+        // Extended early game: 2-3 through Turn 30, mid 4-6 (31-60),
+        // late 7-12 (61+).
         boolean qEarlyOk = true;
         boolean qMidOk = true;
         boolean qLateOk = true;
@@ -505,9 +528,13 @@ public class BackendIntegrationTest {
         int qLateMin = 100;
         for (int i = 0; i < 2000; i++) {
             int qEarly = WorldManager.rollQuestRequirementForTurn(3);
-            int qMid = WorldManager.rollQuestRequirementForTurn(20);
-            int qLate = WorldManager.rollQuestRequirementForTurn(50);
+            int qEarlyEdge = WorldManager.rollQuestRequirementForTurn(30);
+            int qMid = WorldManager.rollQuestRequirementForTurn(45);
+            int qLate = WorldManager.rollQuestRequirementForTurn(70);
             if (qEarly < 2 || qEarly > 3) {
+                qEarlyOk = false;
+            }
+            if (qEarlyEdge < 2 || qEarlyEdge > 3) {
                 qEarlyOk = false;
             }
             if (qMid < 4 || qMid > 6) {
@@ -523,11 +550,11 @@ public class BackendIntegrationTest {
                 qLateMin = qLate;
             }
         }
-        check("quest requirement early game (turn 3): 2-3 only",
+        check("quest requirement early game (turns 3 AND 30): 2-3 only",
                 qEarlyOk && qEarlyMax >= 3);
-        check("quest requirement mid game (turn 20): 4-6 only", qMidOk);
-        check("quest requirement late game (turn 50): 7-12 only",
-                qLateOk && qLateMin <= 9);
+        check("quest requirement mid game (turn 45): 4-6 only", qMidOk);
+        check("quest requirement late game (turn 70): 7-12 only",
+                qLateOk && qLateMin <= 8);
         // Very late game pushes toward the top of the band.
         int veryLateMin = 100;
         for (int i = 0; i < 500; i++) {
@@ -554,6 +581,55 @@ public class BackendIntegrationTest {
         }
         check("generated quests scale by TURN not level (lvl 9, turn 0 -> 2-3)",
                 lowTurnQuestsEasy);
+
+        // --- BUG 2: NPC dialogue matches the EXACT unlocked quest ---
+        // Talk to an NPC and verify the dialogue (offline fallback)
+        // names the same quest title/stat/requirement announced in
+        // the QUEST LEARNED line below it.
+        WorldManager matchWorld = new WorldManager(null);
+        seedLikeMain(matchWorld);
+        Player matchP = (Player) matchWorld.findUser("explorer");
+        matchWorld.setExplorerLocation(1);
+        boolean adamSpotted = false;
+        for (int r = 0; r < 60 && !adamSpotted; r++) {
+            matchWorld.rollNpcPresence(1);
+            adamSpotted = matchWorld.isNpcSpotted(5); // Adam
+        }
+        if (adamSpotted) {
+            String talk = matchWorld.talkToNpc(matchP, 5);
+            // Extract the QUEST LEARNED line's title.
+            String learnedTitle = extractQuestTitle(talk);
+            // The offline fallback dialogue must mention that exact
+            // title (offline world = deterministic fallback text).
+            check("BUG 2: NPC dialogue names the EXACT unlocked quest title",
+                    learnedTitle != null
+                    && talk.contains("We need someone to '" + learnedTitle + "'"));
+            // The dialogue mentions the quest's exact requirement.
+            Quest learned = null;
+            Quest[] allQ = matchWorld.listQuests();
+            for (int i = 0; i < allQ.length; i++) {
+                if (allQ[i].getTitle().equals(learnedTitle)) {
+                    learned = allQ[i];
+                }
+            }
+            check("BUG 2: dialogue requirement matches the quest's stat+value",
+                    learned != null && talk.contains(
+                            matchWorld.statLongName(learned.getRequiredStat())
+                            + " " + learned.getDifficulty() + " or higher"));
+            // The announcement includes the exact required value.
+            check("BUG 2: QUEST LEARNED shows exact stat >= value + reward",
+                    talk.contains("requires " + learned.statDisplayName()
+                    + " >= " + learned.getDifficulty())
+                    && talk.contains("heals +" + learned.getEcoReward()
+                    + " ecoHealth"));
+            // The speech header uses the clean display name (no
+            // doubled epithet: "Adam the Wanderer says:").
+            check("BUG 3: talk header prints the clean NPC name",
+                    talk.startsWith("Adam the Wanderer says:"));
+        } else {
+            check("BUG 2: NPC dialogue names the EXACT unlocked quest title",
+                    false);
+        }
 
         // --- Wisdom mitigation still applies on top of scaled damage ---
         // A WIS-10 player mitigates -5 on a late-game strike.
@@ -906,8 +982,26 @@ public class BackendIntegrationTest {
         Player negative = new Player("neg", "x", -20, 3, 2, 2, 2, 0, 0, 1);
         check("negative energy clamps to 0", negative.getEnergy() == 0);
         Player leveled = new Player("lvl", "x", 999, 3, 2, 2, 2, 0, 0, 3);
-        check("level-3 max energy (110) respected by the clamp",
-                leveled.getMaxEnergy() == 110 && leveled.getEnergy() == 110);
+        check("max energy LOCKED at 100 even at level 3",
+                leveled.getMaxEnergy() == 100 && leveled.getEnergy() == 100);
+        // Level-ups never raise max energy (fix for 20/105 display).
+        Player leveler = new Player("leveler", "x");
+        for (int i = 0; i < 30; i++) {
+            leveler.gainXp(10);
+        }
+        check("max energy stays 100 after many level-ups",
+                leveler.getLevel() > 3 && leveler.getMaxEnergy() == 100);
+        // NPC display names never double the role title.
+        NonPlayerCharacter lily = new NonPlayerCharacter(12,
+                "Lily the Guide", "Volcanic Lowlands", "A young guide.",
+                "Firefly Guide", "Bright, energetic", 4);
+        check("NPC display name has no doubled role (Lily the Guide)",
+                lily.getDisplayName().equals("Lily the Guide"));
+        NonPlayerCharacter adam = new NonPlayerCharacter(5,
+                "Adam", "Sundaland", "A drifter.", "Trail Scout",
+                "Friendly", 1);
+        check("short NPC name still appends the role once",
+                adam.getDisplayName().equals("Adam the Trail Scout"));
 
         // --- per-turn quest-request spawn fires on EVERY action ---
         // Simulate non-explore actions via triggerTurnEvent (the
@@ -1062,6 +1156,29 @@ public class BackendIntegrationTest {
     static int maxStat(Player player) {
         return Math.max(Math.max(player.getStrength(), player.getWisdom()),
                 Math.max(player.getAgility(), player.getLuck()));
+    }
+
+    /**
+     * Extracts the quest title from a talk result's QUEST LEARNED
+     * line ("Quest #N: <title> (requires ...").
+     *
+     * @param talk the talk output
+     * @return the title, or null
+     */
+    static String extractQuestTitle(String talk) {
+        if (talk == null) {
+            return null;
+        }
+        int idx = talk.indexOf("Quest #");
+        while (idx >= 0) {
+            int colon = talk.indexOf(": ", idx);
+            int lparen = talk.indexOf(" (requires", colon);
+            if (colon >= 0 && lparen > colon) {
+                return talk.substring(colon + 2, lparen).trim();
+            }
+            idx = talk.indexOf("Quest #", idx + 7);
+        }
+        return null;
     }
 
     /**

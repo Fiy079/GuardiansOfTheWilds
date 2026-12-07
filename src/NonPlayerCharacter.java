@@ -50,6 +50,34 @@ public class NonPlayerCharacter extends WorldElement {
     }
 
     /**
+     * Returns the NPC's clean display name for speech lines and
+     * lists: the plain name, with the role title appended ONLY when
+     * the name does not already carry a "the ..." epithet (so
+     * "Lily the Guide" prints as "Lily the Guide" - never "Lily the
+     * Guide the Firefly Guide", and "Adam the Wanderer" never gains
+     * a second epithet).
+     *
+     * @return the clean display name
+     */
+    public String getDisplayName() {
+        String name = getName() == null ? "" : getName().trim();
+        String role = roleTitle == null ? "" : roleTitle.trim();
+        if (name.isEmpty()) {
+            return role.isEmpty() ? "The spirit" : "The " + role;
+        }
+        // Name already carries an epithet ("X the Y"): print as-is.
+        if (name.toLowerCase().contains(" the ")) {
+            return name;
+        }
+        // Skip the role when the name already contains its text.
+        if (!role.isEmpty()
+                && name.toLowerCase().contains(role.toLowerCase())) {
+            return name;
+        }
+        return name + " the " + role;
+    }
+
+    /**
      * Sets the folklore role title.
      *
      * @param roleTitle the new role title

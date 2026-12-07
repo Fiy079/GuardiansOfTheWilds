@@ -1072,17 +1072,18 @@ public class WorldManager {
      * action: travel, training, quest attempt, CAMP, REST, talk).
      * Every region is vulnerable - there is no safe zone, and no
      * action skips this check (anti-cheese: spamming cheap actions
-     * still degrades the world). The harsh event mix:
+     * still degrades the world). The event mix ramps with the turn
+     * count (extended early game through Turn 30):
      * <ul>
-     *   <li>40% chance an environmental hazard (illegal logging,
-     *       drought, pollution spill, wildfire...) strikes a RANDOM
-     *       location for a HEAVY 10-20 ecoHealth loss, clamped
+     *   <li>~26% (early) to 40%+ (late) chance an environmental
+     *       hazard (illegal logging, drought, pollution spill,
+     *       wildfire...) strikes a RANDOM location for 3-6 (early),
+     *       7-12 (mid), or 13-20 (late) base ecoHealth loss, clamped
      *       at 0.</li>
      *   <li>18% chance a personal hazard (rough terrain, sudden
      *       storm, fatigue) drains one random stat by 1 (clamped at
      *       1) AND saps 5-10 energy. High Agility can dodge it.</li>
-     *   <li>22% blessing (+energy for the player).</li>
-     *   <li>20% calm travel (nothing happens).</li>
+     *   <li>Blessing and calm travel fill the rest.</li>
      * </ul>
      * Also advances the player's turn counter. Every outcome is
      * reported in the ultra-clear before -> after change format.
@@ -1095,14 +1096,15 @@ public class WorldManager {
             return "";
         }
         player.incrementTurn();
+        int ecoChance = ecoDegradeChanceForTurn(player.getTurnCount());
         int roll = (int) (Math.random() * 100);
         StringBuilder sb = new StringBuilder();
         sb.append("  [Turn ").append(player.getTurnCount()).append("] ");
-        if (roll < ECO_DEGRADE_CHANCE) {
+        if (roll < ecoChance) {
             sb.append(applyEcoDegradation(player));
-        } else if (roll < ECO_DEGRADE_CHANCE + STAT_DRAIN_CHANCE) {
+        } else if (roll < ecoChance + STAT_DRAIN_CHANCE) {
             sb.append(applyStatDrain(player));
-        } else if (roll < ECO_DEGRADE_CHANCE + STAT_DRAIN_CHANCE
+        } else if (roll < ecoChance + STAT_DRAIN_CHANCE
                 + BLESSING_CHANCE) {
             int heal = 5 + (int) (Math.random() * 11); // 5-15
             player.rest(heal);
@@ -1188,9 +1190,32 @@ public class WorldManager {
         return announce.toString();
     }
 
-    /** Chance (percent) per turn of an eco-degradation event.
-     *  Harsh balance: 40% negative-event pressure per turn. */
+    /** Chance (percent) per turn of an eco-degradation event at the
+     *  LATE-game ceiling (harsh anti-cheese pressure). */
     private static final int ECO_DEGRADE_CHANCE = 40;
+
+    /**
+     * Returns the eco-degradation trigger chance for the turn count:
+     * a gentle ~26% through the extended early game (turns 1-30),
+     * ramping through the mid game (31-60) to the full 40% late-game
+     * ceiling (61+). Keeps early turns survivable while punishing
+     * late stalling.
+     *
+     * @param turnCount the player's current turn count
+     * @return the trigger chance in percent
+     */
+    private static int ecoDegradeChanceForTurn(int turnCount) {
+        if (turnCount <= 30) {
+            // Early game: gentle ~26% trigger rate.
+            return 26;
+        }
+        if (turnCount <= 60) {
+            // Mid game: 26% -> 40% linear ramp across turns 31-60.
+            return 26 + (turnCount - 30) * 14 / 30;
+        }
+        // Late game: full ceiling.
+        return ECO_DEGRADE_CHANCE;
+    }
 
     /** Chance (percent) per turn of a personal stat-drain hazard
      *  that ALSO saps energy (harsh anti-cheese punishment). */
@@ -1286,67 +1311,61 @@ public class WorldManager {
 
     /**
      * Rolls the BASE ecoHealth damage for a hazard strike, scaled
-     * progressively by the turn count (BEFORE Wisdom mitigation):
+     * progressively by the turn count (BEFORE Wisdom mitigation).
+     * Early game runs through Turn 30 so players have plenty of time
+     * to explore, train, and talk before pressure builds:
      * <ul>
-     *   <li>Early game (turns 1-10): light 4-7 damage - new players
-     *       get breathing room to explore, train, and talk.</li>
-     *   <li>Mid game (turns 11-25): moderate 8-13 damage as
-     *       instability ramps up.</li>
-     *   <li>Late game (turns 26+): severe 14-20 damage (the top of
-     *       the band stretches with the turn count) to punish
-     *       stalling.</li>
+     *   <li>Early game (turns 1-30): gentle 3-6 damage.</li>
+     *   <li>Mid game (turns 31-60): moderate 7-12 damage.</li>
+     *   <li>Late game (turns 61+): severe 13-20 damage, escalating
+     *       toward 20 in deep late game.</li>
      * </ul>
      *
      * @param turnCount the player's current turn count
      * @return the base ecoHealth damage before mitigation
      */
     public static int rollEcoDamageForTurn(int turnCount) {
-        if (turnCount <= 10) {
-            // Early game: 4-7.
-            return 4 + (int) (Math.random() * 4);
+        if (turnCount <= 30) {
+            // Early game: 3-6.
+            return 3 + (int) (Math.random() * 4);
         }
-        if (turnCount <= 25) {
-            // Mid game: 8-13.
-            return 8 + (int) (Math.random() * 6);
+        if (turnCount <= 60) {
+            // Mid game: 7-12.
+            return 7 + (int) (Math.random() * 6);
         }
-        // Late game: 14-20, with the very top of the band reached as
-        // turns climb well past 26.
-        int max = 20;
-        if (turnCount >= 60) {
-            max = 20; // hard ceiling stays 20
-        }
-        return 14 + (int) (Math.random() * (max - 14 + 1));
+        // Late game: 13-20, with the very top of the band reached as
+        // turns climb deep into the late campaign.
+        return 13 + (int) (Math.random() * 8);
     }
 
     /**
      * Rolls the required stat value for a NEWLY GENERATED quest,
      * scaled progressively by the turn count:
      * <ul>
-     *   <li>Early game (turns 1-10): approachable 2-3 - completable
-     *       reliably after minimal training.</li>
-     *   <li>Mid game (turns 11-25): medium 4-6 - needs focused stat
+     *   <li>Early game (turns 1-30): low, accessible 2-3 -
+     *       completable reliably after minimal training.</li>
+     *   <li>Mid game (turns 31-60): medium 4-6 - needs focused stat
      *       training.</li>
-     *   <li>Late game (turns 26+): demanding 7-10+, nudging upward
-     *       gradually with the turn count (capped at 12 by the Quest
-     *       contract).</li>
+     *   <li>Late game (turns 61+): challenging 7-10, +1 per extra 10
+     *       turns past 61 (capped at 12 by the Quest contract).</li>
      * </ul>
      *
      * @param turnCount the player's current turn count
      * @return the required stat value (2-12)
      */
     public static int rollQuestRequirementForTurn(int turnCount) {
-        if (turnCount <= 10) {
+        if (turnCount <= 30) {
             // Early game: 2-3.
             return 2 + (int) (Math.random() * 2);
         }
-        if (turnCount <= 25) {
+        if (turnCount <= 60) {
             // Mid game: 4-6.
             return 4 + (int) (Math.random() * 3);
         }
-        // Late game: 7-10 base, +1 per extra 10 turns past 26,
+        // Late game: 7-10 base, +1 per extra 10 turns past 61,
         // capped at 12.
         int base = 7 + (int) (Math.random() * 4); // 7-10
-        int nudge = Math.min(2, (turnCount - 26) / 10);
+        int nudge = Math.min(2, (turnCount - 61) / 10);
         return Math.min(12, base + nudge);
     }
 
@@ -1499,50 +1518,94 @@ public class WorldManager {
     }
 
     /**
-     * Produces the in-character hint an NPC gives when talked to.
+     * Produces the in-character hint an NPC gives when talked to,
+     * describing the EXACT quest that this conversation unlocks (the
+     * quest is selected BEFORE the dialogue is generated so the two
+     * can never mismatch).
      *
-     * @param npc    the NPC being consulted
-     * @param player the consulting player
+     * @param npc         the NPC being consulted
+     * @param player      the consulting player
+     * @param handedQuest the exact quest this conversation unlocks
+     *                    (already selected by talkToNpc), or null
+     *                    when none is available
      * @return the hint text
      */
-    public String getNpcHint(NonPlayerCharacter npc, Player player) {
+    public String getNpcHint(NonPlayerCharacter npc, Player player,
+            Quest handedQuest) {
         Location loc = getLocation(npc.getLocationId());
-        // Hints reference (but never DISCOVER) the first open quest
-        // at the NPC's location - quest unlocking happens exactly
-        // once per conversation in talkToNpc (1 NPC = 1 quest).
-        Quest openQuest = null;
-        for (int i = 0; i < questCount && openQuest == null; i++) {
-            if (quests[i] != null && !quests[i].isCompleted()
-                    && quests[i].getLocationId() == npc.getLocationId()
-                    && !player.hasDiscovered(quests[i].getQuestId())) {
-                openQuest = quests[i];
-            }
-        }
+        // The dialogue MUST describe the exact quest being unlocked:
+        // its real title, required stat, required value, and eco
+        // reward - passed straight from the Quest object.
         String prompt = "Speak in character as a spirit in an eco-quest RPG. "
                 + "Use 1-2 SHORT punchy sentences of plain, direct English "
-                + "(strictly NO poetry, NO riddles, NO archaic words, NO metaphors - "
-                + "say plainly what the task is and what stat it needs). "
-                + "You are '" + npc.getName() + "', the " + npc.getRoleTitle()
-                + " (personality: " + npc.getPersonality() + "), guardian of '"
+                + "(strictly NO poetry, NO riddles, NO archaic words, NO metaphors). "
+                + "You are '" + npc.getName() + "' (personality: "
+                + npc.getPersonality() + "), guardian of '"
                 + (loc == null ? "your home" : loc.getName())
                 + "' (" + (loc == null ? "unknown" : loc.getBiome())
                 + " biome, ecoHealth " + (loc == null ? "?" : loc.getEcoHealth()) + "/100). "
                 + "Lore: " + npc.getDescription() + " "
-                + (openQuest == null ? ""
-                : "There is an open quest here: '" + openQuest.getTitle()
-                + "' testing " + openQuest.getRequiredStat()
-                + " at difficulty " + openQuest.getDifficulty() + ". ")
+                + (handedQuest == null
+                ? "There are no open tasks right now. "
+                : "You are handing over this EXACT quest - describe IT and "
+                + "ONLY it, using its real details: title '"
+                + handedQuest.getTitle() + "', requires "
+                + handedQuest.statDisplayName() + " >= "
+                + handedQuest.getDifficulty() + ", heals this land by +"
+                + handedQuest.getEcoReward() + " ecoHealth. ")
                 + "Tell the adventurer " + player.getUsername()
                 + " exactly what to do next.";
-        String fallback = "The " + npc.getRoleTitle() + " says: \""
-                + (openQuest == null
+        String fallback = npc.getName() + " says: \""
+                + (handedQuest == null
                 ? "All quiet here right now. Come back if things look bad.\""
                 : "Glad you're here! We need someone to '"
-                + openQuest.getTitle() + "'. It runs on "
-                + statLongName(openQuest.getRequiredStat())
-                + " - give it a shot when you're ready.\"")
+                + handedQuest.getTitle() + "'. It needs "
+                + statLongName(handedQuest.getRequiredStat()) + " "
+                + handedQuest.getDifficulty() + " or higher - and it heals "
+                + "this land by +" + handedQuest.getEcoReward()
+                + " ecoHealth. Give it a shot!\"")
                 + "\"";
         return askAIOrFallback(prompt, fallback);
+    }
+
+    /**
+     * Selects the single quest this NPC conversation unlocks: the
+     * first open, undiscovered quest at the NPC's location, or (when
+     * none remains) a freshly generated quest anchored to the NPC's
+     * area and added to the world. Returns null only when the world
+     * has no locations.
+     *
+     * @param npc    the NPC being spoken to
+     * @param player the speaking player (turn count scales fresh
+     *               quest difficulty)
+     * @return the exact quest to hand over, or null
+     */
+    private Quest selectQuestForConversation(NonPlayerCharacter npc,
+            Player player) {
+        // The SINGLE first open, undiscovered quest at this NPC's
+        // location - one conversation unlocks one quest.
+        for (int i = 0; i < questCount; i++) {
+            Quest q = quests[i];
+            if (q != null && !q.isCompleted()
+                    && q.getLocationId() == npc.getLocationId()
+                    && !player.hasDiscovered(q.getQuestId())) {
+                return q;
+            }
+        }
+        // No undiscovered quests left at this location: generate
+        // exactly ONE fresh quest, anchored to the NPC's area so the
+        // hand-over makes sense.
+        Quest fresh = generateNewQuest(player);
+        if (fresh == null) {
+            return null;
+        }
+        Quest relocated = new Quest(nextQuestId(),
+                fresh.getTitle(), npc.getLocationId(),
+                fresh.getRequiredStat(), fresh.getDifficulty(),
+                fresh.getEcoReward(), fresh.getXpReward(),
+                fresh.getHpPenalty(), false);
+        addQuest(relocated);
+        return relocated;
     }
 
     /**
@@ -1746,43 +1809,28 @@ public class WorldManager {
         // can never hand out a second quest this visit.
         player.markNpcSpoken(npcId);
         resolveSighting(npcId);
-        String hint = getNpcHint(npc, player);
-        StringBuilder sb = new StringBuilder();
-        sb.append(npc.getName()).append(" the ").append(npc.getRoleTitle())
-          .append(" says:\n  ").append(hint).append('\n');
-        // Find the SINGLE first open, undiscovered quest at this
-        // NPC's location - one conversation unlocks one quest.
-        Quest handOver = null;
-        for (int i = 0; i < questCount && handOver == null; i++) {
-            Quest q = quests[i];
-            if (q != null && !q.isCompleted()
-                    && q.getLocationId() == npc.getLocationId()
-                    && !player.hasDiscovered(q.getQuestId())) {
-                handOver = q;
-            }
-        }
-        if (handOver == null) {
-            // No undiscovered quests left at this location: generate
-            // exactly ONE fresh quest for this conversation.
-            handOver = generateNewQuest(player);
-            if (handOver != null) {
-                // Anchor the new quest to the NPC's area so the gift
-                // makes sense, then add it to the world.
-                Quest relocated = new Quest(nextQuestId(),
-                        handOver.getTitle(), npc.getLocationId(),
-                        handOver.getRequiredStat(), handOver.getDifficulty(),
-                        handOver.getEcoReward(), handOver.getXpReward(),
-                        handOver.getHpPenalty(), false);
-                addQuest(relocated);
-                handOver = relocated;
-            }
-        }
+        // SELECT THE ACTUAL QUEST FIRST: the exact Quest object this
+        // conversation unlocks (its title, stat, required value, and
+        // reward are then passed VERBATIM into the dialogue so the
+        // NPC's speech can never describe a different quest).
+        Quest handOver = selectQuestForConversation(npc, player);
         if (handOver != null) {
             player.discoverQuest(handOver.getQuestId());
+        }
+        // NOW generate the dialogue from the exact quest fields.
+        String hint = getNpcHint(npc, player, handOver);
+        StringBuilder sb = new StringBuilder();
+        // Clean display name: no doubled "the Role" suffix (fix for
+        // "Lily the Guide the Firefly Guide").
+        sb.append(npc.getDisplayName()).append(" says:\n  ")
+          .append(hint).append('\n');
+        if (handOver != null) {
             sb.append("  * QUEST LEARNED! You can now attempt:\n");
             sb.append("      Quest #").append(handOver.getQuestId()).append(": ")
-              .append(handOver.getTitle()).append(" (tests ")
-              .append(handOver.statDisplayName()).append(")\n");
+              .append(handOver.getTitle()).append(" (requires ")
+              .append(handOver.statDisplayName()).append(" >= ")
+              .append(handOver.getDifficulty()).append(", heals +")
+              .append(handOver.getEcoReward()).append(" ecoHealth)\n");
         } else {
             sb.append("  (No new tasks to learn here.)\n");
         }

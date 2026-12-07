@@ -1835,7 +1835,8 @@ public class GameUI {
         }
         String[] names = new String[ready.length];
         for (int i = 0; i < ready.length; i++) {
-            names[i] = ready[i].getName() + " the " + ready[i].getRoleTitle();
+            // Clean display name: never doubles the role title.
+            names[i] = ready[i].getDisplayName();
         }
         Object pick = ready.length == 1 ? names[0]
                 : JOptionPane.showInputDialog(frame, "Talk to whom?",
