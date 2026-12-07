@@ -460,6 +460,129 @@ public class BackendIntegrationTest {
                 && generated.getXpReward() >= 3 && generated.getXpReward() <= 5
                 && generated.getDifficulty() >= 1
                 && generated.getDifficulty() <= 12);
+
+        // --- PROGRESSIVE TURN-BASED ECO DAMAGE SCALING ---
+        // Roll the curve many times per tier and confirm every value
+        // lands in its band, and that the tiers actually differ.
+        boolean earlyOk = true;
+        boolean midOk = true;
+        boolean lateOk = true;
+        int earlyMax = 0;
+        int lateMin = 100;
+        for (int i = 0; i < 2000; i++) {
+            int early = WorldManager.rollEcoDamageForTurn(5);
+            int mid = WorldManager.rollEcoDamageForTurn(18);
+            int late = WorldManager.rollEcoDamageForTurn(40);
+            if (early < 4 || early > 7) {
+                earlyOk = false;
+            }
+            if (mid < 8 || mid > 13) {
+                midOk = false;
+            }
+            if (late < 14 || late > 20) {
+                lateOk = false;
+            }
+            if (early > earlyMax) {
+                earlyMax = early;
+            }
+            if (late < lateMin) {
+                lateMin = late;
+            }
+        }
+        check("eco damage early game (turn 5): 4-7 only",
+                earlyOk && earlyMax >= 6);
+        check("eco damage mid game (turn 18): 8-13 only", midOk);
+        check("eco damage late game (turn 40): 14-20 only",
+                lateOk && lateMin <= 15);
+        check("late-game damage exceeds early-game damage",
+                lateMin > earlyMax || (earlyMax == 7 && lateMin >= 14));
+
+        // --- PROGRESSIVE TURN-BASED QUEST DIFFICULTY SCALING ---
+        boolean qEarlyOk = true;
+        boolean qMidOk = true;
+        boolean qLateOk = true;
+        int qEarlyMax = 0;
+        int qLateMin = 100;
+        for (int i = 0; i < 2000; i++) {
+            int qEarly = WorldManager.rollQuestRequirementForTurn(3);
+            int qMid = WorldManager.rollQuestRequirementForTurn(20);
+            int qLate = WorldManager.rollQuestRequirementForTurn(50);
+            if (qEarly < 2 || qEarly > 3) {
+                qEarlyOk = false;
+            }
+            if (qMid < 4 || qMid > 6) {
+                qMidOk = false;
+            }
+            if (qLate < 7 || qLate > 12) {
+                qLateOk = false;
+            }
+            if (qEarly > qEarlyMax) {
+                qEarlyMax = qEarly;
+            }
+            if (qLate < qLateMin) {
+                qLateMin = qLate;
+            }
+        }
+        check("quest requirement early game (turn 3): 2-3 only",
+                qEarlyOk && qEarlyMax >= 3);
+        check("quest requirement mid game (turn 20): 4-6 only", qMidOk);
+        check("quest requirement late game (turn 50): 7-12 only",
+                qLateOk && qLateMin <= 9);
+        // Very late game pushes toward the top of the band.
+        int veryLateMin = 100;
+        for (int i = 0; i < 500; i++) {
+            int v = WorldManager.rollQuestRequirementForTurn(80);
+            if (v < veryLateMin) {
+                veryLateMin = v;
+            }
+            if (v > 12) {
+                qLateOk = false;
+            }
+        }
+        check("very late game (turn 80) scales upward but caps at 12",
+                qLateOk && veryLateMin >= 8);
+        // Generated quests use the player's TURN (not level): a
+        // high-level but low-turn player still gets easy quests.
+        Player lowTurnHighLevel = new Player("lowturn", "x", 100, 3, 2, 2, 2,
+                0, 30, 9);
+        boolean lowTurnQuestsEasy = true;
+        for (int i = 0; i < 300; i++) {
+            Quest q = world.generateNewQuest(lowTurnHighLevel);
+            if (q.getDifficulty() > 3) {
+                lowTurnQuestsEasy = false;
+            }
+        }
+        check("generated quests scale by TURN not level (lvl 9, turn 0 -> 2-3)",
+                lowTurnQuestsEasy);
+
+        // --- Wisdom mitigation still applies on top of scaled damage ---
+        // A WIS-10 player mitigates -5 on a late-game strike.
+        Player wisTank = new Player("wistank", "x");
+        for (int i = 0; i < 20; i++) {
+            wisTank.boostStat(Player.BOOST_WIS);
+        }
+        int wisSeen = 0;
+        for (int i = 0; i < 300; i++) {
+            Location l = world.listLocations()[0];
+            int beforeEco = l.getEcoHealth();
+            // Directly exercise the hazard via a turn event on a
+            // late-turn, high-Wisdom player.
+            Player probe = new Player("wisprobe" + i, "x");
+            for (int w = 0; w < 20; w++) {
+                probe.boostStat(Player.BOOST_WIS);
+            }
+            for (int t = 0; t < 40; t++) {
+                probe.incrementTurn();
+            }
+            String ev = world.triggerTurnEvent(probe);
+            if (ev.contains("Wisdom mitigated -5")) {
+                wisSeen++;
+            }
+            l.setEcoHealth(beforeEco);
+        }
+        System.out.println("    Wisdom -5 mitigations seen: " + wisSeen);
+        check("Wisdom mitigation applies on scaled late-game damage",
+                wisSeen > 10);
         // --- talking generates a fresh quest when the area's quests
         // are exhausted (keeps quests unlimited) ---
         int questsBeforeTalk = world.getQuestCount();

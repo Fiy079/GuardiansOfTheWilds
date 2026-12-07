@@ -942,22 +942,29 @@ public class WorldManager {
         // Procedural core: stat, difficulty, rich rewards.
         String[] stats = { "STR", "AGI", "LCK", "WIS" };
         String stat = stats[(int) (Math.random() * stats.length)];
-        // Difficulty scales gently with the player (4-9 band, +level
-        // nudged, clamped 1-12) so quests stay attemptable.
-        int difficulty = Math.max(1, Math.min(12,
-                3 + (int) (Math.random() * 5) + player.getLevel()));
+        // PROGRESSIVE TURN-BASED DIFFICULTY: early quests are
+        // approachable (2-3), mid-game medium (4-6), late-game
+        // demanding (7-12) so the campaign ramps up with the turn
+        // count instead of the player's level.
+        int difficulty = rollQuestRequirementForTurn(player.getTurnCount());
         int ecoReward = 20 + (int) (Math.random() * 21); // 20-40
         int xpReward = 3 + (int) (Math.random() * 3);    // 3-5
         int hpPenalty = 8 + (int) (Math.random() * 9);   // 8-16
         // AI title when online; procedural template otherwise.
         // Titles must be SHORT and SIMPLE: 2-3 everyday words.
+        // The prompt states the exact scaled skill requirement so
+        // AI-generated flavour matches the backend check.
         String title = askAIOrFallback(
                 "Invent ONE short quest title for an eco-quest RPG. Use ONLY "
                 + "2-3 simple everyday words (like 'Clean the River', 'Plant "
                 + "New Trees', 'Fix Broken Fence'). No quotes, no fancy or "
                 + "complicated words. Setting: '" + target.getName()
                 + "' (" + target.getBiome() + " biome, ecoHealth "
-                + target.getEcoHealth() + "/100). "
+                + target.getEcoHealth() + "/100). This is a TURN "
+                + player.getTurnCount() + " quest requiring "
+                + statDisplayName(stat) + " >= " + difficulty
+                + " (early-game quests are easy, late-game quests are "
+                + "hard). "
                 + "Answer with the title ONLY.",
                 proceduralQuestTitle(target, stat));
         // Sanitise: one line, strip quotes, cap length.
@@ -1278,6 +1285,72 @@ public class WorldManager {
     };
 
     /**
+     * Rolls the BASE ecoHealth damage for a hazard strike, scaled
+     * progressively by the turn count (BEFORE Wisdom mitigation):
+     * <ul>
+     *   <li>Early game (turns 1-10): light 4-7 damage - new players
+     *       get breathing room to explore, train, and talk.</li>
+     *   <li>Mid game (turns 11-25): moderate 8-13 damage as
+     *       instability ramps up.</li>
+     *   <li>Late game (turns 26+): severe 14-20 damage (the top of
+     *       the band stretches with the turn count) to punish
+     *       stalling.</li>
+     * </ul>
+     *
+     * @param turnCount the player's current turn count
+     * @return the base ecoHealth damage before mitigation
+     */
+    public static int rollEcoDamageForTurn(int turnCount) {
+        if (turnCount <= 10) {
+            // Early game: 4-7.
+            return 4 + (int) (Math.random() * 4);
+        }
+        if (turnCount <= 25) {
+            // Mid game: 8-13.
+            return 8 + (int) (Math.random() * 6);
+        }
+        // Late game: 14-20, with the very top of the band reached as
+        // turns climb well past 26.
+        int max = 20;
+        if (turnCount >= 60) {
+            max = 20; // hard ceiling stays 20
+        }
+        return 14 + (int) (Math.random() * (max - 14 + 1));
+    }
+
+    /**
+     * Rolls the required stat value for a NEWLY GENERATED quest,
+     * scaled progressively by the turn count:
+     * <ul>
+     *   <li>Early game (turns 1-10): approachable 2-3 - completable
+     *       reliably after minimal training.</li>
+     *   <li>Mid game (turns 11-25): medium 4-6 - needs focused stat
+     *       training.</li>
+     *   <li>Late game (turns 26+): demanding 7-10+, nudging upward
+     *       gradually with the turn count (capped at 12 by the Quest
+     *       contract).</li>
+     * </ul>
+     *
+     * @param turnCount the player's current turn count
+     * @return the required stat value (2-12)
+     */
+    public static int rollQuestRequirementForTurn(int turnCount) {
+        if (turnCount <= 10) {
+            // Early game: 2-3.
+            return 2 + (int) (Math.random() * 2);
+        }
+        if (turnCount <= 25) {
+            // Mid game: 4-6.
+            return 4 + (int) (Math.random() * 3);
+        }
+        // Late game: 7-10 base, +1 per extra 10 turns past 26,
+        // capped at 12.
+        int base = 7 + (int) (Math.random() * 4); // 7-10
+        int nudge = Math.min(2, (turnCount - 26) / 10);
+        return Math.min(12, base + nudge);
+    }
+
+    /**
      * Applies an eco-degradation event to a random location (all
      * regions are vulnerable - no safe zones): picks a hazard,
      * rolls 5-15 damage, clamps ecoHealth at 0, and returns a
@@ -1303,8 +1376,10 @@ public class WorldManager {
         }
         Location target = targets[(int) (Math.random() * filled)];
         String hazard = ECO_HAZARDS[(int) (Math.random() * ECO_HAZARDS.length)];
-        // Harsh damage: 10-20 per strike (anti-cheese pressure).
-        int rawDamage = 10 + (int) (Math.random() * 11);
+        // PROGRESSIVE TURN-BASED DAMAGE SCALING (before Wisdom
+        // mitigation): gentle early game, ramping mid, severe late
+        // game so stalling is punished.
+        int rawDamage = rollEcoDamageForTurn(player.getTurnCount());
         // WISDOM PASSIVE: -1 damage mitigated per 2 points of
         // Wisdom, but at least 1 damage always gets through.
         int mitigation = Math.min(player.getWisdom() / 2,
