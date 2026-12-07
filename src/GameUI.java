@@ -211,6 +211,11 @@ public class GameUI {
      * Saves the world and exits.
      */
     private void exitGame() {
+        // Save the logged-in player's campaign snapshot, then all
+        // shared account/world files.
+        if (player != null) {
+            world.savePlayerCampaign(player);
+        }
         fileManager.saveAll(world);
         System.out.println("[SAVE] World state written to data/ - goodbye!");
         System.exit(0);
@@ -822,9 +827,19 @@ public class GameUI {
         }
         Player fresh = new Player(username, password);
         if (world.addUser(fresh)) {
+            // CAMPAIGN ISOLATION: the new account starts a brand-new
+            // campaign - fresh world (default ecoHealth), no
+            // completed/discovered quests, no NPC sightings - by
+            // snapshotting the CURRENT seeded/default world state
+            // into their own campaign file. Their turnCount starts
+            // at 0 (their first action = Turn 1).
+            world.restoreCampaignSnapshot(fresh, null);
+            world.savePlayerCampaign(fresh);
             fileManager.saveAll(world);
             JOptionPane.showMessageDialog(frame,
-                    "Explorer '" + username + "' created!\nEnergy 100, STR 3, NAT 3, WIS 2.",
+                    "Explorer '" + username + "' created!\n"
+                    + "A fresh campaign awaits: Energy 100, "
+                    + "STR 3, WIS 2, AGI 2, LCK 2.",
                     "Welcome", JOptionPane.INFORMATION_MESSAGE);
         } else {
             JOptionPane.showMessageDialog(frame,
@@ -840,12 +855,31 @@ public class GameUI {
      * @param p the logged-in player
      */
     private void openExplorerDashboard(Player p) {
+        // Save the PREVIOUS player's per-account campaign before
+        // switching (so their progress never leaks into this one).
+        if (player != null && player != p) {
+            world.savePlayerCampaign(player);
+            fileManager.saveAll(world);
+        }
         this.player = p;
+        // Load THIS player's own campaign snapshot: fresh world
+        // state for a new account, restored progress for a
+        // returning one - never another account's leftovers.
+        world.loadPlayerCampaign(p);
         // Every login spawns at the first wild region - no safe
         // zone exists; all regions are vulnerable.
         this.currentLocationId = world.getFirstSpawnLocationId();
         world.setExplorerLocation(this.currentLocationId);
         this.endingShown = false;
+        // Reset the animation baselines so this account's values
+        // animate from the freshly loaded state.
+        lastEnergyShown = -1;
+        lastStrShown = -1;
+        lastWisShown = -1;
+        lastAgiShown = -1;
+        lastLckShown = -1;
+        lastLevelShown = -1;
+        ecoLastCount = 0;
         showScreen("EXPLORER");
         eventLog.setText("");
         explorerTitle.setText(p.getUsername() + " the Explorer");
@@ -892,7 +926,12 @@ public class GameUI {
         header.add(explorerTitle, BorderLayout.WEST);
         JButton logout = new JButton("Save & Logout");
         logout.addActionListener(e -> {
+            // Save this account's own campaign snapshot + accounts.
+            if (player != null) {
+                world.savePlayerCampaign(player);
+            }
             fileManager.saveAll(world);
+            player = null;
             showScreen("LOGIN");
         });
         JPanel logoutWrap = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 4));
@@ -1372,13 +1411,15 @@ public class GameUI {
         if (player == null) {
             return;
         }
-        // Animated stat counters: tick to the new value instead of
-        // snapping (first refresh just sets the value directly).
+        // Animated stat counters: tick UP or DOWN to the new value
+        // instead of snapping. Max/floor values are set BEFORE the
+        // animation starts so a mid-animation clamp can never abort
+        // the countdown.
         animateLabelNumber(levelLabel, "Level ", lastLevelShown, player.getLevel());
         lastLevelShown = player.getLevel();
 
-        animateBar(energyBar, player.getEnergy(),
-                v -> v + "/" + player.getMaxEnergy());
+        // Configure the energy bar FIRST (max + color), then animate
+        // the value change upward or downward.
         energyBar.setMaximum(player.getMaxEnergy());
         if (player.getEnergy() > 50) {
             energyBar.setForeground(new Color(70, 160, 90));
@@ -1388,29 +1429,38 @@ public class GameUI {
             energyBar.setForeground(new Color(178, 55, 47));
         }
         if (lastEnergyShown < 0) {
+            // First paint for this account: set directly (nothing
+            // to animate from yet).
             energyBar.setValue(player.getEnergy());
             energyBar.setString(player.getEnergy() + "/" + player.getMaxEnergy());
+        } else {
+            animateBar(energyBar, player.getEnergy(),
+                    v -> v + "/" + player.getMaxEnergy());
         }
         lastEnergyShown = player.getEnergy();
 
-        animateBar(strBar, player.getStrength(), v -> String.valueOf(v));
         if (lastStrShown < 0) {
             strBar.setValue(player.getStrength());
+        } else {
+            animateBar(strBar, player.getStrength(), v -> String.valueOf(v));
         }
         lastStrShown = player.getStrength();
-        animateBar(wisBar, player.getWisdom(), v -> String.valueOf(v));
         if (lastWisShown < 0) {
             wisBar.setValue(player.getWisdom());
+        } else {
+            animateBar(wisBar, player.getWisdom(), v -> String.valueOf(v));
         }
         lastWisShown = player.getWisdom();
-        animateBar(agiBar, player.getAgility(), v -> String.valueOf(v));
         if (lastAgiShown < 0) {
             agiBar.setValue(player.getAgility());
+        } else {
+            animateBar(agiBar, player.getAgility(), v -> String.valueOf(v));
         }
         lastAgiShown = player.getAgility();
-        animateBar(lckBar, player.getLuck(), v -> String.valueOf(v));
         if (lastLckShown < 0) {
             lckBar.setValue(player.getLuck());
+        } else {
+            animateBar(lckBar, player.getLuck(), v -> String.valueOf(v));
         }
         lastLckShown = player.getLuck();
 
@@ -1458,10 +1508,13 @@ public class GameUI {
             ecoModel.addRow(new Object[] { name, locs[i].getBiome(),
                     locs[i].getEcoHealth(), ecoBadgeText(locs[i].getEcoHealth()) });
             // Animate the eco number in the table when it changed.
+            // The animation targets the location by ID (re-resolving
+            // the row each tick) so rebuilding the table can never
+            // redirect a running countdown onto the wrong row.
             int prev = swapEcoPrevious(locs[i].getId(), locs[i].getEcoHealth());
             if (prev != locs[i].getEcoHealth()) {
-                animateEcoTableCell(ecoModel.getRowCount() - 1, 2, prev,
-                        locs[i].getEcoHealth(), locs[i]);
+                animateEcoTableCell(locs[i].getId(), prev,
+                        locs[i].getEcoHealth());
             }
         }
 
@@ -1526,26 +1579,35 @@ public class GameUI {
     }
 
     /**
-     * Animates a single eco table cell's number from the previous
-     * value to the new one using a Swing Timer that updates the
-     * table model value step-by-step.
+     * Animates a location's ecoHealth number in the eco table,
+     * ticking UP or DOWN step-by-step. The row is re-resolved from
+     * the location id on EVERY tick (by matching the row's location
+     * name), so rebuilding the table mid-animation can never
+     * redirect the countdown onto the wrong row.
      *
-     * @param row    the table row
-     * @param col    the table column (2 = Eco number)
-     * @param from   the previous value
-     * @param to     the new value
-     * @param loc    the location (for band re-coloring each tick)
+     * @param locationId the location whose eco cell animates
+     * @param from       the previous value
+     * @param to         the new value
      */
-    private void animateEcoTableCell(final int row, final int col, final int from,
-            final int to, final Location loc) {
+    private void animateEcoTableCell(final int locationId, final int from,
+            final int to) {
         if (from == to) {
+            return;
+        }
+        final Location loc = world.getLocation(locationId);
+        if (loc == null) {
             return;
         }
         final int steps = Math.abs(to - from);
         final int delayMs = Math.max(4, 400 / steps);
         final javax.swing.Timer timer = new javax.swing.Timer(delayMs, null);
         timer.addActionListener(e -> {
-            Object current = ecoModel.getValueAt(row, col);
+            int row = findEcoRowByName(loc.getName());
+            if (row < 0) {
+                timer.stop(); // table rebuilt without this location
+                return;
+            }
+            Object current = ecoModel.getValueAt(row, 2);
             int currentNum;
             try {
                 currentNum = Integer.parseInt(String.valueOf(current));
@@ -1554,17 +1616,35 @@ public class GameUI {
             }
             if (currentNum == to) {
                 timer.stop();
-                ecoModel.setValueAt(ecoBadgeText(to), row, col + 1);
+                ecoModel.setValueAt(ecoBadgeText(to), row, 3);
                 return;
             }
             int next = currentNum + (to > currentNum ? 1 : -1);
-            ecoModel.setValueAt(Integer.valueOf(next), row, col);
-            ecoModel.setValueAt(ecoBadgeText(next), row, col + 1);
+            ecoModel.setValueAt(Integer.valueOf(next), row, 2);
+            ecoModel.setValueAt(ecoBadgeText(next), row, 3);
             if (next == to) {
                 timer.stop();
             }
         });
         timer.start();
+    }
+
+    /**
+     * Finds the eco table row showing the given location name.
+     *
+     * @param name the location name
+     * @return the row index, or -1
+     */
+    private int findEcoRowByName(String name) {
+        for (int r = 0; r < ecoModel.getRowCount(); r++) {
+            Object cell = ecoModel.getValueAt(r, 0);
+            String value = String.valueOf(cell)
+                    .replace("\u26A0 CRITICAL! ", "");
+            if (value.equals(name)) {
+                return r;
+            }
+        }
+        return -1;
     }
 
     /**

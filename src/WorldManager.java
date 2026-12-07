@@ -211,12 +211,34 @@ public class WorldManager {
      * @param element the element to add
      * @return true if added
      */
+    /** Default (seeded) ecoHealth per location id - the fresh-campaign
+     *  baseline captured when a Location first enters the world. */
+    private final int[] defaultEcoIds = new int[100];
+    private final int[] defaultEcoValues = new int[100];
+    private int defaultEcoCount = 0;
+
     public boolean addElement(WorldElement element) {
         if (element == null || elementCount >= elements.length) {
             return false;
         }
         elements[elementCount] = element;
         elementCount++;
+        // Record the location's seeded ecoHealth as its fresh-campaign
+        // baseline (once per location id).
+        if (element instanceof Location && defaultEcoCount < defaultEcoIds.length) {
+            boolean known = false;
+            for (int i = 0; i < defaultEcoCount; i++) {
+                if (defaultEcoIds[i] == element.getId()) {
+                    known = true;
+                }
+            }
+            if (!known) {
+                defaultEcoIds[defaultEcoCount] = element.getId();
+                defaultEcoValues[defaultEcoCount] =
+                        ((Location) element).getEcoHealth();
+                defaultEcoCount++;
+            }
+        }
         return true;
     }
 
@@ -411,6 +433,197 @@ public class WorldManager {
      */
     public int getQuestCapacity() {
         return quests.length;
+    }
+
+    // ------------------------------------------------------------------
+    // Per-account campaign snapshots (progress isolation)
+    // ------------------------------------------------------------------
+
+    /**
+     * Builds a complete snapshot of one player's campaign progress:
+     * every location's ecoHealth, every quest's completed flag, and
+     * the player's discovered-quest ids. Returned as a plain
+     * pipe-delimited string (one line per entry, "L|" / "Q|" / "D|"
+     * prefixes) suitable for a per-account .txt save file.
+     *
+     * @param player the player whose discovery state is snapshotted
+     * @return the snapshot text
+     */
+    public String buildCampaignSnapshot(Player player) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < elementCount; i++) {
+            if (elements[i] instanceof Location) {
+                Location loc = (Location) elements[i];
+                sb.append("L|").append(loc.getId()).append('|')
+                  .append(loc.getEcoHealth()).append('\n');
+            }
+        }
+        for (int i = 0; i < questCount; i++) {
+            Quest q = quests[i];
+            sb.append("Q|").append(q.getQuestId()).append('|')
+              .append(q.isCompleted()).append('\n');
+        }
+        for (int i = 0; i < player.getDiscoveredCount(); i++) {
+            sb.append("D|").append(player.getDiscoveredAt(i)).append('\n');
+        }
+        return sb.toString();
+    }
+
+    /**
+     * Restores a player's campaign progress from a snapshot produced
+     * by {@link #buildCampaignSnapshot(Player)}: sets every
+     * location's ecoHealth, every quest's completed flag, and the
+     * player's discovered-quest ids. Also clears the global NPC
+     * sighting board so no stale requests leak across accounts.
+     *
+     * @param player   the player to restore into
+     * @param snapshot the snapshot text ("" or null = fresh world)
+     */
+    public void restoreCampaignSnapshot(Player player, String snapshot) {
+        // Always start from clean sighting state.
+        spottedCount = 0;
+        if (snapshot == null || snapshot.trim().isEmpty()) {
+            // Fresh campaign: every location back to its seeded
+            // (default) ecoHealth, every quest open, nothing
+            // discovered - no leftovers from any prior account.
+            for (int i = 0; i < elementCount; i++) {
+                if (elements[i] instanceof Location) {
+                    int def = defaultEcoFor(elements[i].getId());
+                    if (def >= 0) {
+                        ((Location) elements[i]).setEcoHealth(def);
+                    }
+                }
+            }
+            for (int i = 0; i < questCount; i++) {
+                quests[i].setCompleted(false);
+            }
+            player.clearAllDiscovered();
+            return;
+        }
+        String[] lines = snapshot.split("\n");
+        // Pass 1: reset everything, then apply snapshot values.
+        for (int i = 0; i < questCount; i++) {
+            quests[i].setCompleted(false);
+        }
+        player.clearAllDiscovered();
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i].trim();
+            if (line.isEmpty()) {
+                continue;
+            }
+            if (line.startsWith("L|")) {
+                String[] parts = line.split("\\|");
+                if (parts.length >= 3) {
+                    try {
+                        Location loc = getLocation(Integer.parseInt(parts[1]));
+                        if (loc != null) {
+                            loc.setEcoHealth(
+                                    Integer.parseInt(parts[2]));
+                        }
+                    } catch (NumberFormatException nfe) {
+                        // Skip malformed line.
+                    }
+                }
+            } else if (line.startsWith("Q|")) {
+                String[] parts = line.split("\\|");
+                if (parts.length >= 3) {
+                    try {
+                        Quest q = findQuestById(
+                                Integer.parseInt(parts[1]));
+                        if (q != null) {
+                            q.setCompleted(
+                                    Boolean.parseBoolean(parts[2]));
+                        }
+                    } catch (NumberFormatException nfe) {
+                        // Skip malformed line.
+                    }
+                }
+            } else if (line.startsWith("D|")) {
+                String[] parts = line.split("\\|");
+                if (parts.length >= 2) {
+                    try {
+                        player.discoverQuest(
+                                Integer.parseInt(parts[1]));
+                    } catch (NumberFormatException nfe) {
+                        // Skip malformed line.
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Returns the recorded seeded (default) ecoHealth for a location
+     * id, or -1 when unknown.
+     *
+     * @param locationId the location id
+     * @return the default ecoHealth, or -1
+     */
+    private int defaultEcoFor(int locationId) {
+        for (int i = 0; i < defaultEcoCount; i++) {
+            if (defaultEcoIds[i] == locationId) {
+                return defaultEcoValues[i];
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * Saves one player's campaign snapshot to their per-account file
+     * (data/campaign_<username>.txt) so each Explorer's world
+     * progress is fully isolated from every other account.
+     *
+     * @param player the player whose campaign is saved
+     */
+    public void savePlayerCampaign(Player player) {
+        try {
+            java.io.File dir = new java.io.File("data");
+            if (!dir.exists()) {
+                dir.mkdirs();
+            }
+            try (java.io.BufferedWriter bw = new java.io.BufferedWriter(
+                    new java.io.FileWriter(
+                            "data/campaign_" + player.getUsername() + ".txt",
+                            java.nio.charset.StandardCharsets.UTF_8))) {
+                bw.write(buildCampaignSnapshot(player));
+            }
+        } catch (java.io.IOException ioe) {
+            System.out.println("  ! Could not save campaign for "
+                    + player.getUsername() + ": " + ioe.getMessage());
+        }
+    }
+
+    /**
+     * Loads one player's campaign snapshot from their per-account
+     * file (data/campaign_<username>.txt) and restores it. A missing
+     * file yields a fresh campaign (default ecoHealth, no completed
+     * or discovered quests).
+     *
+     * @param player the player whose campaign is loaded/restored
+     */
+    public void loadPlayerCampaign(Player player) {
+        java.io.File file = new java.io.File(
+                "data/campaign_" + player.getUsername() + ".txt");
+        if (!file.exists()) {
+            restoreCampaignSnapshot(player, null);
+            return;
+        }
+        StringBuilder sb = new StringBuilder();
+        try (java.io.BufferedReader br = new java.io.BufferedReader(
+                new java.io.FileReader(file,
+                        java.nio.charset.StandardCharsets.UTF_8))) {
+            String line = br.readLine();
+            while (line != null) {
+                sb.append(line).append('\n');
+                line = br.readLine();
+            }
+        } catch (java.io.IOException ioe) {
+            System.out.println("  ! Could not load campaign for "
+                    + player.getUsername() + ": " + ioe.getMessage());
+            restoreCampaignSnapshot(player, null);
+            return;
+        }
+        restoreCampaignSnapshot(player, sb.toString());
     }
 
     /**

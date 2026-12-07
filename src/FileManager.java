@@ -140,8 +140,7 @@ public class FileManager {
                 if (!trimmed.isEmpty()) {
                     WorldElement element = parseLoreLine(trimmed);
                     if (element != null) {
-                        wm.getElements()[wm.getElementCount()] = element;
-                        wm.setElementCount(wm.getElementCount() + 1);
+                        wm.addElement(element); // records default eco
                     }
                 }
                 line = br.readLine();

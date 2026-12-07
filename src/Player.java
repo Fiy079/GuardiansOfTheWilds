@@ -298,6 +298,38 @@ public class Player extends User {
     }
 
     /**
+     * Returns how many quests this player has discovered (for
+     * per-account campaign snapshots).
+     *
+     * @return the discovered-quest count
+     */
+    public int getDiscoveredCount() {
+        return discoveredCount;
+    }
+
+    /**
+     * Returns the discovered quest id at the given index (for
+     * per-account campaign snapshots).
+     *
+     * @param index the index (0..getDiscoveredCount()-1)
+     * @return the quest id
+     */
+    public int getDiscoveredAt(int index) {
+        if (index < 0 || index >= discoveredCount) {
+            return -1;
+        }
+        return discoveredQuests[index];
+    }
+
+    /**
+     * Clears ALL discovered quests (used when restoring a fresh or
+     * another account's campaign state).
+     */
+    public void clearAllDiscovered() {
+        discoveredCount = 0;
+    }
+
+    /**
      * Clears the spoken mark for ONE NPC (used when a quest attempt
      * fails, so that area's NPC request is re-enabled and the player
      * can talk again to re-unlock the quest). Does NOT change other
